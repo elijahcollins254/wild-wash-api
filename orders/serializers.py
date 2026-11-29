@@ -65,6 +65,8 @@ class OrderListLightSerializer(serializers.ModelSerializer):
             "last_name": obj.user.last_name,
             "phone": obj.user.phone,
             "location": obj.user.location,
+            "pickup_latitude": obj.user.pickup_latitude,
+            "pickup_longitude": obj.user.pickup_longitude,
         }
 
     def get_service_location(self, obj):
@@ -81,7 +83,8 @@ class OrderListLightSerializer(serializers.ModelSerializer):
         fields = [
             "id", "code", "status", "created_at", "customer_name", "service_name",
             "user_name", "user", "rider_name", "service_location", "price",
-            "actual_price", "is_paid", "order_type", "created_by"
+            "actual_price", "is_paid", "order_type", "created_by",
+            "pickup_latitude", "pickup_longitude",
         ]
 
 

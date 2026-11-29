@@ -70,6 +70,12 @@ class PushDeliveryTests(TestCase):
             token='ExpoPushToken[device_token_123]',
             platform='android',
         )
+        other_user = User.objects.create_user(username='other-push-user', password='password')
+        PushDevice.objects.create(
+            user=other_user,
+            token='ExpoPushToken[other_device_token_456]',
+            platform='android',
+        )
         notification = Notification.objects.create(
             user=user,
             message='Your order has been updated.',
@@ -84,7 +90,9 @@ class PushDeliveryTests(TestCase):
         response.raise_for_status.assert_called_once_with()
         post.assert_called_once()
         self.assertEqual(post.call_args.args[0], EXPO_PUSH_URL)
-        payload = post.call_args.kwargs['json'][0]
+        payloads = post.call_args.kwargs['json']
+        self.assertEqual(len(payloads), 1)
+        payload = payloads[0]
         self.assertEqual(payload['to'], device.token)
         self.assertEqual(payload['body'], notification.message)
         self.assertEqual(payload['data']['notification_id'], notification.id)
