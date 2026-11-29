@@ -2,6 +2,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 from unittest.mock import Mock, patch
 
+from orders.models import Order
 from users.models import User
 
 from .models import Notification, PushDevice
@@ -120,3 +121,56 @@ class PushDeliveryTests(TestCase):
 
         device.refresh_from_db()
         self.assertFalse(device.is_active)
+
+
+class OrderMilestonePushTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username='milestone-customer', password='password')
+
+    def create_order(self):
+        return Order.objects.create(
+            user=self.user,
+            pickup_address='Customer pickup',
+            dropoff_address='Customer dropoff',
+        )
+
+    def test_order_creation_queues_received_push_for_customer(self):
+        with patch('notifications.push.queue_notification_push') as queue_push:
+            order = self.create_order()
+
+        notification = Notification.objects.get(order=order, user=self.user)
+        self.assertEqual(notification.message, 'Your order has been received.')
+        queue_push.assert_called_once_with(notification.id)
+
+    def test_transition_to_washed_queues_ready_for_delivery_push_once(self):
+        order = self.create_order()
+
+        with patch('notifications.push.queue_notification_push') as queue_push:
+            order.status = 'washed'
+            order.save(update_fields=['status'])
+
+            notification = Notification.objects.get(
+                order=order,
+                user=self.user,
+                message=(
+                    'Your order is ready for delivery, visit orders page '
+                    'to request for delivery.'
+                ),
+            )
+            self.assertEqual(
+                notification.message,
+                'Your order is ready for delivery, visit orders page to request for delivery.',
+            )
+            queue_push.assert_called_once_with(notification.id)
+
+            queue_push.reset_mock()
+            order.pickup_address = 'Updated pickup address'
+            order.save(update_fields=['pickup_address'])
+            queue_push.assert_not_called()
+
+    def test_other_notifications_do_not_trigger_push(self):
+        with patch('notifications.push.send_notification_push') as send_push:
+            with self.captureOnCommitCallbacks(execute=True):
+                Notification.objects.create(user=self.user, message='In-app only update')
+
+        send_push.assert_not_called()

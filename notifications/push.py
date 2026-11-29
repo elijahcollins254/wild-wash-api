@@ -1,6 +1,7 @@
 import logging
 
 import requests
+from django.db import transaction
 
 from .models import Notification, PushDevice
 
@@ -8,6 +9,10 @@ logger = logging.getLogger(__name__)
 
 EXPO_PUSH_URL = 'https://exp.host/--/api/v2/push/send'
 EXPO_PUSH_BATCH_SIZE = 100
+
+
+def queue_notification_push(notification_id):
+    transaction.on_commit(lambda: send_notification_push(notification_id))
 
 
 def send_notification_push(notification_id):

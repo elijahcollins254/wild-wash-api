@@ -1,4 +1,5 @@
 from decimal import Decimal
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
@@ -6,6 +7,7 @@ from django.utils import timezone
 from rest_framework import status
 
 from orders.models import Order
+from notifications.models import Notification
 from .models import Payment
 from .views import BNPLViewSet, MpesaSTKPushView
 
@@ -93,3 +95,30 @@ class OrderPartialPaymentTests(TestCase):
 		self.assertEqual(summary['remaining_amount'], 0.0)
 		self.assertEqual(summary['overpaid_amount'], 200.0)
 		self.assertTrue(self.order.is_paid())
+
+	def test_push_is_queued_once_when_payment_becomes_successful(self):
+		payment = Payment.objects.create(
+			user=self.user,
+			order=self.order,
+			amount=Decimal('300.00'),
+			phone_number='254712345678',
+			provider='mpesa',
+			status=Payment.STATUS_PENDING,
+		)
+
+		with patch('notifications.push.queue_notification_push') as queue_push:
+			payment.mark_success()
+			notification = Notification.objects.get(
+				order=self.order,
+				user=self.user,
+				message=f'Payment of KES 300.00 received for order {self.order.code}.',
+			)
+			self.assertEqual(
+				notification.message,
+				f'Payment of KES 300.00 received for order {self.order.code}.',
+			)
+			queue_push.assert_called_once_with(notification.id)
+
+			queue_push.reset_mock()
+			payment.mark_success()
+			queue_push.assert_not_called()

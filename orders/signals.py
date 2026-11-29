@@ -1,5 +1,5 @@
 # orders/signals.py
-from django.db.models.signals import post_save
+from django.db.models.signals import post_save, pre_save
 from django.dispatch import receiver
 from .models import Order
 from notifications.models import Notification
@@ -12,6 +12,19 @@ import logging
 logger = logging.getLogger(__name__)
 
 User = get_user_model()
+
+
+@receiver(pre_save, sender=Order)
+def capture_previous_order_status(sender, instance, **kwargs):
+    if not instance.pk:
+        instance._previous_status = None
+        return
+
+    instance._previous_status = (
+        sender.objects.filter(pk=instance.pk)
+        .values_list('status', flat=True)
+        .first()
+    )
 
 
 def send_partner_paid_sms(order_id):
@@ -67,22 +80,38 @@ def order_status_update(sender, instance, created, update_fields=None, **kwargs)
     if update_fields is not None and update_fields == ['code']:
         return
     
+    status_changed_to_washed = (
+        not created
+        and getattr(instance, '_previous_status', None) != 'washed'
+        and instance.status == 'washed'
+    )
+
     # Notify customer about order status changes
     if instance.user:
         if created:
-            message = f"Your order {instance.code} has been created."
+            message = "Your order has been received."
             notification_type = 'new_order'
+        elif status_changed_to_washed:
+            message = (
+                "Your order is ready for delivery, visit orders page "
+                "to request for delivery."
+            )
+            notification_type = 'order_update'
         else:
             message = f"Your order {instance.code} is now {instance.get_status_display()}."
             notification_type = 'order_update'
         
         try:
-            Notification.objects.create(
+            notification = Notification.objects.create(
                 user=instance.user,
                 order=instance,
                 message=message,
                 notification_type=notification_type
             )
+            if created or status_changed_to_washed:
+                from notifications.push import queue_notification_push
+
+                queue_notification_push(notification.pk)
         except Exception as e:
             print(f"Error creating customer notification: {e}")
     
