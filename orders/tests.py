@@ -425,7 +425,48 @@ class PartnerOrderOnboardingTests(DjangoTestCase):
 		self.assertEqual(response.data['status'], 'pending')
 		self.assertEqual(response.data['payment_summary']['payable_amount'], 100.0)
 
-	def test_guest_can_start_mpesa_payment_with_partner_order_phone(self):
+	def test_guest_can_start_mpesa_payment_for_customer_order(self):
+		customer = User.objects.create_user(
+			username=f'customer_{uuid4().hex}',
+			password='testpass123',
+		)
+		order = Order.objects.create(
+			code=f'WW-GUEST-PAY-{uuid4().hex[:16]}',
+			user=customer,
+			pickup_address='Customer pickup',
+			dropoff_address='Customer dropoff',
+			price='100.00',
+		)
+		payload = {
+			'amount': 100,
+			'phone': '0711111111',
+			'order_id': order.code,
+		}
+		summary_response = self.client.get(f'/orders/{order.code}/checkout-summary/')
+		self.assertEqual(summary_response.status_code, 200)
+		self.assertEqual(summary_response.data['payment_summary']['payable_amount'], 100.0)
+		self.assertEqual(set(summary_response.data.keys()), {'payment_summary'})
+
+		with (
+			patch('payments.views.settings.MPESA_CONSUMER_KEY', 'consumer-key'),
+			patch('payments.views.settings.MPESA_CONSUMER_SECRET', 'consumer-secret'),
+			patch('payments.views.MpesaSTKPushView._get_access_token', return_value='access-token'),
+			patch(
+				'payments.views.MpesaSTKPushView._initiate_stk_push',
+				return_value={'CheckoutRequestID': 'guest-checkout-request'},
+			),
+		):
+			response = self.client.post('/payments/mpesa/stk-push/', payload, format='json')
+
+		self.assertEqual(response.status_code, 200)
+		payment = Payment.objects.get(order=order)
+		self.assertEqual(payment.phone_number, payload['phone'])
+
+		status_response = self.client.get(f'/orders/{order.code}/payment-status/')
+		self.assertEqual(status_response.status_code, 200)
+		self.assertEqual(status_response.data['order_id'], order.code)
+
+	def test_guest_can_start_mpesa_payment_with_an_unregistered_partner_phone(self):
 		order = Order.objects.create(
 			code=f'WW-PAY-{uuid4().hex[:16]}',
 			order_type='partner',
@@ -437,7 +478,7 @@ class PartnerOrderOnboardingTests(DjangoTestCase):
 		)
 		payload = {
 			'amount': 100,
-			'phone': '+254712345678',
+			'phone': '0711111111',
 			'order_id': order.code,
 		}
 
@@ -454,11 +495,7 @@ class PartnerOrderOnboardingTests(DjangoTestCase):
 
 		self.assertEqual(response.status_code, 200)
 		self.assertEqual(response.data['order_id'], order.code)
-		self.assertEqual(Payment.objects.filter(order=order).count(), 1)
-
-		payload['phone'] = '0711111111'
-		denied = self.client.post('/payments/mpesa/stk-push/', payload, format='json')
-		self.assertEqual(denied.status_code, 401)
+		self.assertEqual(Payment.objects.filter(order=order).get().phone_number, payload['phone'])
 
 	def test_paid_partner_order_sends_one_rating_sms_and_allows_guest_review(self):
 		send_sms = Mock(return_value={

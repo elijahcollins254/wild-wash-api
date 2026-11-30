@@ -3,7 +3,9 @@ from django.db import models
 from django.db.models import Prefetch
 from django.conf import settings
 from django.http import StreamingHttpResponse
+from django.shortcuts import get_object_or_404
 from django.utils.dateparse import parse_date
+from django.utils import timezone
 from rest_framework import generics, permissions, status
 from rest_framework.authentication import SessionAuthentication, TokenAuthentication
 from rest_framework.exceptions import ValidationError
@@ -18,6 +20,12 @@ from users.models import Location
 import logging
 
 logger = logging.getLogger(__name__)
+
+
+def send_schedule_sms(phone, message):
+    from services.sms_service import AfricasTalkingSMSService
+
+    return AfricasTalkingSMSService().send_sms(phone, message)
 
 
 class IsScheduleAdmin(permissions.BasePermission):
@@ -46,6 +54,43 @@ class ScheduleEntryDetailView(generics.RetrieveUpdateDestroyAPIView):
     queryset = ScheduleEntry.objects.all()
     serializer_class = ScheduleEntrySerializer
     permission_classes = [IsScheduleAdmin]
+
+
+class ScheduleEntryReminderView(APIView):
+    permission_classes = [IsScheduleAdmin]
+
+    def post(self, request, pk):
+        entry = get_object_or_404(ScheduleEntry, pk=pk)
+        if entry.completed:
+            return Response(
+                {'detail': 'Completed schedule entries cannot receive reminders.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not entry.phone.strip():
+            return Response(
+                {'detail': 'Add a customer phone number before sending a reminder.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        date_text = f'{entry.date:%A}, {entry.date.day} {entry.date:%B} {entry.date.year}'
+        time_text = entry.time.strftime('%I:%M %p').lstrip('0')
+        message = f'Reminder: You have {entry.title} booked for {date_text} at {time_text}.'
+        result = send_schedule_sms(entry.phone, message)
+
+        if not result or result.get('status') != 'success':
+            logger.error(
+                'Failed to send schedule reminder for entry %s: %s',
+                entry.pk,
+                result.get('message', 'No response from SMS service') if result else 'No response from SMS service',
+            )
+            return Response(
+                {'detail': "Africa's Talking could not send the reminder. Please try again."},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+
+        entry.reminder_sent_at = timezone.now()
+        entry.save(update_fields=['reminder_sent_at', 'updated_at'])
+        return Response(ScheduleEntrySerializer(entry).data)
 
 
 def partner_order_url(code, suffix=''):
@@ -382,6 +427,18 @@ class PartnerOrderTrackingView(APIView):
             'payment_method': order.payment_method,
             'payment_summary': order.get_payment_summary(),
         })
+
+
+class OrderCheckoutSummaryView(APIView):
+    """Expose only the payment balance needed to start checkout by order code."""
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request, code):
+        order = Order.objects.filter(code=code).first()
+        if not order:
+            return Response({'detail': 'Order not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+        return Response({'payment_summary': order.get_payment_summary()})
 
 
 class RequestedOrdersListView(generics.ListAPIView):
@@ -1717,9 +1774,11 @@ class OrderPaymentStatusView(APIView):
             order = Order.objects.get(code=code)
             
             # Check if user has permission to view this order
-            if order.order_type != 'partner' and (
-                not request.user.is_authenticated
-                or (order.user != request.user and not request.user.is_staff)
+            if (
+                order.order_type != 'partner'
+                and request.user.is_authenticated
+                and order.user != request.user
+                and not request.user.is_staff
             ):
                 return Response(
                     {'detail': 'You do not have permission to view this order'},

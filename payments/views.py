@@ -633,14 +633,6 @@ class MpesaSTKPushView(views.APIView):
         if request.user.is_authenticated:
             if order.user_id != request.user.id and not request.user.is_staff:
                 return Response({'detail': 'You do not have permission to pay for this order'}, status=status.HTTP_403_FORBIDDEN)
-        elif (
-            order.order_type != 'partner'
-            or self._normalize_phone(phone) != self._normalize_phone(order.customer_phone)
-        ):
-            return Response(
-                {'detail': 'Sign in to pay for this order, or use the phone number registered on this partner order.'},
-                status=status.HTTP_401_UNAUTHORIZED,
-            )
         validation_error = self._validate_mpesa_order_amount(order, amount_decimal)
         if validation_error:
             return validation_error

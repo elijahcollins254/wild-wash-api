@@ -2,6 +2,7 @@ from uuid import uuid4
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.utils import timezone
 from rest_framework.test import APITestCase
 
 from .models import ScheduleEntry
@@ -79,3 +80,123 @@ class ScheduleEntryApiTests(APITestCase):
         self.client.force_authenticate(user=superuser)
         response = self.client.get(self.list_url)
         self.assertEqual(response.status_code, 200)
+
+    def test_admin_can_send_reminder_and_timestamp_is_saved(self):
+        entry = ScheduleEntry.objects.create(
+            title='Laundry pickup',
+            customer='Alex',
+            phone='+254712345678',
+            date='2026-12-01',
+            time='09:30',
+            created_by=self.admin,
+        )
+        self.client.force_authenticate(user=self.admin)
+
+        with patch('orders.views.send_schedule_sms') as send_schedule_sms:
+            send_schedule_sms.return_value = {
+                'status': 'success',
+                'message': 'SMS sent successfully',
+            }
+            response = self.client.post(f'{self.list_url}{entry.pk}/send-reminder/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            send_schedule_sms.call_args.args,
+            (
+                '+254712345678',
+                'Reminder: You have Laundry pickup booked for Tuesday, 1 December 2026 at 9:30 AM.',
+            ),
+        )
+        entry.refresh_from_db()
+        self.assertIsNotNone(entry.reminder_sent_at)
+        self.assertEqual(response.data['reminder_sent_at'], entry.reminder_sent_at.isoformat().replace('+00:00', 'Z'))
+
+    def test_reminder_requires_phone_and_does_not_call_provider(self):
+        entry = ScheduleEntry.objects.create(
+            title='Laundry pickup',
+            date='2026-12-01',
+            time='09:30',
+            created_by=self.admin,
+        )
+        self.client.force_authenticate(user=self.admin)
+
+        with patch('orders.views.send_schedule_sms') as send_schedule_sms:
+            response = self.client.post(f'{self.list_url}{entry.pk}/send-reminder/')
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('phone number', response.data['detail'])
+        send_schedule_sms.assert_not_called()
+        entry.refresh_from_db()
+        self.assertIsNone(entry.reminder_sent_at)
+
+    def test_failed_reminder_is_reported_without_saved_timestamp(self):
+        entry = ScheduleEntry.objects.create(
+            title='Laundry pickup',
+            phone='+254712345678',
+            date='2026-12-01',
+            time='09:30',
+            created_by=self.admin,
+        )
+        self.client.force_authenticate(user=self.admin)
+
+        with patch('orders.views.send_schedule_sms') as send_schedule_sms:
+            send_schedule_sms.return_value = {
+                'status': 'error',
+                'message': 'Provider unavailable',
+            }
+            response = self.client.post(f'{self.list_url}{entry.pk}/send-reminder/')
+
+        self.assertEqual(response.status_code, 502)
+        self.assertIn("Africa's Talking", response.data['detail'])
+        entry.refresh_from_db()
+        self.assertIsNone(entry.reminder_sent_at)
+
+    def test_schedule_changes_clear_previous_reminder_timestamp(self):
+        entry = ScheduleEntry.objects.create(
+            title='Laundry pickup',
+            phone='+254712345678',
+            date='2026-12-01',
+            time='09:30',
+            reminder_sent_at=timezone.now(),
+            created_by=self.admin,
+        )
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.patch(f'{self.list_url}{entry.pk}/', {'date': '2026-12-02'})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.data['reminder_sent_at'])
+        entry.refresh_from_db()
+        self.assertIsNone(entry.reminder_sent_at)
+
+    def test_completed_entry_cannot_receive_reminder(self):
+        entry = ScheduleEntry.objects.create(
+            title='Laundry pickup',
+            phone='+254712345678',
+            date='2026-12-01',
+            time='09:30',
+            completed=True,
+            created_by=self.admin,
+        )
+        self.client.force_authenticate(user=self.admin)
+
+        with patch('orders.views.send_schedule_sms') as send_schedule_sms:
+            response = self.client.post(f'{self.list_url}{entry.pk}/send-reminder/')
+
+        self.assertEqual(response.status_code, 400)
+        send_schedule_sms.assert_not_called()
+
+    def test_non_admin_cannot_send_reminder(self):
+        entry = ScheduleEntry.objects.create(
+            title='Laundry pickup',
+            phone='+254712345678',
+            date='2026-12-01',
+            time='09:30',
+            created_by=self.admin,
+        )
+
+        for user in (self.staff, self.customer, None):
+            with self.subTest(user=user):
+                self.client.force_authenticate(user=user)
+                response = self.client.post(f'{self.list_url}{entry.pk}/send-reminder/')
+                self.assertIn(response.status_code, (401, 403))
