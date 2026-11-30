@@ -48,7 +48,7 @@ def send_partner_paid_sms(order_id):
 
         result = AfricasTalkingSMSService().send_sms(
             order.customer_phone,
-            f"Thanks for choosing Wild Wash. Your order {order.code} is paid. "
+            f"Wildwash Home Services: order {order.code} is paid. "
             f"Please rate our service: {rating_url}",
         )
         if not result or result.get('status') != 'success':

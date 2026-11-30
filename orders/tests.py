@@ -375,7 +375,12 @@ class PartnerOrderOnboardingTests(DjangoTestCase):
 		self.assertTrue(response.data['sms']['success'])
 		self.assertIn(order.code, response.data['tracking_url'])
 		send_sms.assert_called_once()
-		self.assertIn(response.data['tracking_url'], send_sms.call_args.args[1])
+		message = send_sms.call_args.args[1]
+		self.assertIn('Wildwash Home Services', message)
+		self.assertIn(f'Customer: {order.customer_name}', message)
+		self.assertIn(f'Phone: {order.customer_phone}', message)
+		self.assertIn('Address: Partner Laundry', message)
+		self.assertIn(response.data['tracking_url'], message)
 
 		order_list = self.client.get('/orders/')
 		self.assertEqual(order_list.status_code, 200)
@@ -397,8 +402,61 @@ class PartnerOrderOnboardingTests(DjangoTestCase):
 
 		self.assertEqual(response.status_code, 200)
 		self.assertEqual(response.data['code'], order.code)
+		self.assertEqual(response.data['address'], 'Partner Laundry')
 		self.assertNotIn('customer_phone', response.data)
 		self.assertNotIn('pickup_address', response.data)
+
+	def test_guest_can_check_partner_payment_status(self):
+		order = Order.objects.create(
+			code=f'WW-STATUS-{uuid4().hex[:16]}',
+			order_type='partner',
+			customer_name='Guest Customer',
+			customer_phone='0712345678',
+			pickup_address='Partner Laundry',
+			dropoff_address='Customer collection',
+			price='100.00',
+		)
+
+		response = self.client.get(f'/orders/{order.code}/payment-status/')
+
+		self.assertEqual(response.status_code, 200)
+		self.assertEqual(response.data['status'], 'pending')
+		self.assertEqual(response.data['payment_summary']['payable_amount'], 100.0)
+
+	def test_guest_can_start_mpesa_payment_with_partner_order_phone(self):
+		order = Order.objects.create(
+			code=f'WW-PAY-{uuid4().hex[:16]}',
+			order_type='partner',
+			customer_name='Guest Customer',
+			customer_phone='0712345678',
+			pickup_address='Partner Laundry',
+			dropoff_address='Customer collection',
+			price='100.00',
+		)
+		payload = {
+			'amount': 100,
+			'phone': '+254712345678',
+			'order_id': order.code,
+		}
+
+		with (
+			patch('payments.views.settings.MPESA_CONSUMER_KEY', 'consumer-key'),
+			patch('payments.views.settings.MPESA_CONSUMER_SECRET', 'consumer-secret'),
+			patch('payments.views.MpesaSTKPushView._get_access_token', return_value='access-token'),
+			patch(
+				'payments.views.MpesaSTKPushView._initiate_stk_push',
+				return_value={'CheckoutRequestID': 'checkout-request'},
+			),
+		):
+			response = self.client.post('/payments/mpesa/stk-push/', payload, format='json')
+
+		self.assertEqual(response.status_code, 200)
+		self.assertEqual(response.data['order_id'], order.code)
+		self.assertEqual(Payment.objects.filter(order=order).count(), 1)
+
+		payload['phone'] = '0711111111'
+		denied = self.client.post('/payments/mpesa/stk-push/', payload, format='json')
+		self.assertEqual(denied.status_code, 401)
 
 	def test_paid_partner_order_sends_one_rating_sms_and_allows_guest_review(self):
 		send_sms = Mock(return_value={

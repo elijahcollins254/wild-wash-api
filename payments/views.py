@@ -626,14 +626,21 @@ class MpesaSTKPushView(views.APIView):
                 {'detail': 'Order ID is required'},
                 status=status.HTTP_400_BAD_REQUEST
             )
-        if not request.user.is_authenticated:
-            return Response({'detail': 'Authentication is required to pay for an order'}, status=status.HTTP_401_UNAUTHORIZED)
         try:
             order = Order.objects.get(code=order_id)
         except Order.DoesNotExist:
             return Response({'detail': f'Order not found: {order_id}'}, status=status.HTTP_400_BAD_REQUEST)
-        if order.user_id != request.user.id and not request.user.is_staff:
-            return Response({'detail': 'You do not have permission to pay for this order'}, status=status.HTTP_403_FORBIDDEN)
+        if request.user.is_authenticated:
+            if order.user_id != request.user.id and not request.user.is_staff:
+                return Response({'detail': 'You do not have permission to pay for this order'}, status=status.HTTP_403_FORBIDDEN)
+        elif (
+            order.order_type != 'partner'
+            or self._normalize_phone(phone) != self._normalize_phone(order.customer_phone)
+        ):
+            return Response(
+                {'detail': 'Sign in to pay for this order, or use the phone number registered on this partner order.'},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
         validation_error = self._validate_mpesa_order_amount(order, amount_decimal)
         if validation_error:
             return validation_error
@@ -741,6 +748,15 @@ class MpesaSTKPushView(views.APIView):
         if clean_phone.startswith('254') and len(clean_phone) == 12:
             return True
         return False
+
+    @staticmethod
+    def _normalize_phone(phone):
+        digits = ''.join(character for character in str(phone or '') if character.isdigit())
+        if digits.startswith('0'):
+            return f'254{digits[1:]}'
+        if not digits.startswith('254'):
+            return f'254{digits}'
+        return digits
 
     def _get_mpesa_config(self):
         """Get M-Pesa configuration based on environment setting."""

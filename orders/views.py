@@ -25,6 +25,26 @@ def partner_order_url(code, suffix=''):
     return f"{frontend_url}/orders/{code}{suffix}"
 
 
+def partner_order_address(order):
+    def clean(value):
+        address = (value or '').strip()
+        contact_index = address.casefold().find('(contact:')
+        return address[:contact_index].strip() if contact_index >= 0 else address
+
+    pickup = clean(order.pickup_address)
+    dropoff = clean(order.dropoff_address)
+    if not pickup:
+        return dropoff or 'Not provided'
+    if not dropoff or pickup.casefold() == dropoff.casefold():
+        return pickup
+    if dropoff.casefold() in {'customer collection', 'to be assigned'}:
+        return pickup
+    collection_prefix = 'customer collection at '
+    if dropoff.casefold() == f'{collection_prefix}{pickup}'.casefold():
+        return pickup
+    return f'{pickup} / {dropoff}'
+
+
 class OrderEventsView(APIView):
     """Stream order-change notifications to the authenticated user."""
     authentication_classes = [TokenAuthentication, SessionAuthentication]
@@ -276,8 +296,12 @@ class PartnerCreateOrderView(APIView):
                 from services.sms_service import AfricasTalkingSMSService
 
                 message = (
-                    f"Hi {order.customer_name}, {user.business_name or 'your laundry partner'} "
-                    f"created Wild Wash order {order.code}. Track its progress here: {tracking_url}"
+                    "Wildwash Home Services\n"
+                    f"Order: {order.code}\n"
+                    f"Customer: {order.customer_name}\n"
+                    f"Phone: {order.customer_phone}\n"
+                    f"Address: {partner_order_address(order)}\n"
+                    f"Track your order: {tracking_url}"
                 )
                 result = AfricasTalkingSMSService().send_sms(order.customer_phone, message)
                 sms_result = {
@@ -312,6 +336,7 @@ class PartnerOrderTrackingView(APIView):
             'order_type': order.order_type,
             'created_at': order.created_at,
             'status': order.status,
+            'address': partner_order_address(order),
             'service_name': order.service.name if order.service else None,
             'services_list': [
                 {'id': service.id, 'name': service.name, 'price': float(service.price)}
@@ -320,6 +345,7 @@ class PartnerOrderTrackingView(APIView):
             'items': order.items,
             'weight_kg': order.weight_kg,
             'price': order.price,
+            'actual_price': order.get_latest_staff_price(),
             'estimated_delivery': order.estimated_delivery,
             'is_paid': order.is_paid(),
             'payment_method': order.payment_method,
@@ -1652,7 +1678,7 @@ class OrderPaymentStatusView(APIView):
     GET -> Get payment status for an order
     Retrieves the payment information associated with an order
     """
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.AllowAny]
 
     def get(self, request, code, *args, **kwargs):
         try:
@@ -1660,7 +1686,10 @@ class OrderPaymentStatusView(APIView):
             order = Order.objects.get(code=code)
             
             # Check if user has permission to view this order
-            if order.user != request.user and not request.user.is_staff:
+            if order.order_type != 'partner' and (
+                not request.user.is_authenticated
+                or (order.user != request.user and not request.user.is_staff)
+            ):
                 return Response(
                     {'detail': 'You do not have permission to view this order'},
                     status=status.HTTP_403_FORBIDDEN
