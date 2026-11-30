@@ -1,10 +1,12 @@
 import asyncio
+from types import SimpleNamespace
 from uuid import uuid4
+from unittest.mock import Mock, patch
 
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from .events import support_customer_group, support_message_stream
@@ -61,6 +63,57 @@ class SupportChatApiTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(response.data), 1)
         self.assertEqual(response.data[0]['body'], 'I need help')
+
+    @override_settings(
+        AFRICAS_TALKING_API_KEY='test-api-key',
+        ADMIN_PHONE_NUMBER='+254700000000',
+    )
+    def test_customer_message_sends_admin_sms(self):
+        self.client.force_authenticate(user=self.customer)
+        send_sms = Mock(return_value={'status': 'success'})
+        sms_service_stub = SimpleNamespace(
+            AfricasTalkingSMSService=Mock(
+                return_value=SimpleNamespace(send_sms=send_sms),
+            ),
+        )
+
+        with patch.dict('sys.modules', {'services.sms_service': sms_service_stub}):
+            response = self.client.post(
+                '/chat/',
+                {'body': 'I need help with my order'},
+            )
+
+        self.assertEqual(response.status_code, 201)
+        send_sms.assert_called_once_with(
+            '+254700000000',
+            f'New Wild Wash support message from {self.customer.get_username()}: '
+            'I need help with my order',
+        )
+
+    @override_settings(
+        AFRICAS_TALKING_API_KEY='test-api-key',
+        ADMIN_PHONE_NUMBER='+254700000000',
+    )
+    def test_chat_message_is_saved_when_admin_sms_fails(self):
+        self.client.force_authenticate(user=self.customer)
+        send_sms = Mock(return_value={'status': 'error', 'message': 'Delivery failed'})
+        sms_service_stub = SimpleNamespace(
+            AfricasTalkingSMSService=Mock(
+                return_value=SimpleNamespace(send_sms=send_sms),
+            ),
+        )
+
+        with patch.dict('sys.modules', {'services.sms_service': sms_service_stub}):
+            response = self.client.post('/chat/', {'body': 'I need help'})
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data['body'], 'I need help')
+        self.assertTrue(
+            SupportMessage.objects.filter(
+                conversation__customer=self.customer,
+                body='I need help',
+            ).exists(),
+        )
 
     def test_customer_can_read_support_replies(self):
         conversation = SupportConversation.objects.create(customer=self.customer)

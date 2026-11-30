@@ -1,3 +1,6 @@
+import logging
+
+from django.conf import settings
 from django.db.models import Count, Max, Q
 from django.http import StreamingHttpResponse
 from django.utils import timezone
@@ -15,6 +18,41 @@ from .serializers import (
     MarkSupportMessagesReadSerializer,
     SupportMessageSerializer,
 )
+
+logger = logging.getLogger(__name__)
+
+
+def notify_admin_of_support_message(message):
+    if not settings.AFRICAS_TALKING_API_KEY or not settings.ADMIN_PHONE_NUMBER:
+        logger.warning(
+            'Support SMS notification not sent: Africa\'s Talking credentials '
+            'or admin phone number are not configured.'
+        )
+        return
+
+    try:
+        from services.sms_service import AfricasTalkingSMSService
+
+        customer_name = message.sender.get_username() if message.sender else 'Customer'
+        body = message.body.replace('\n', ' ').strip()
+        if len(body) > 120:
+            body = f'{body[:117]}...'
+        result = AfricasTalkingSMSService().send_sms(
+            settings.ADMIN_PHONE_NUMBER,
+            f'New Wild Wash support message from {customer_name}: {body}',
+        )
+        if not result or result.get('status') != 'success':
+            logger.error(
+                'Support SMS notification failed for message %s: %s',
+                message.pk,
+                result.get('message', 'No response from SMS service')
+                if result else 'No response from SMS service',
+            )
+    except Exception:
+        logger.exception(
+            'Unable to send support SMS notification for message %s.',
+            message.pk,
+        )
 
 
 class SupportChatView(APIView):
@@ -47,6 +85,7 @@ class SupportChatView(APIView):
             sender=request.user,
             body=serializer.validated_data['body'],
         )
+        notify_admin_of_support_message(message)
         return Response(
             SupportMessageSerializer(message).data,
             status=status.HTTP_201_CREATED,
