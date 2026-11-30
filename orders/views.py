@@ -14,18 +14,13 @@ from rest_framework.views import APIView
 from .models import Order, OrderReview, ScheduleEntry
 from .serializers import OrderListSerializer, OrderCreateSerializer, OrderReviewSerializer, ScheduleEntrySerializer
 from .events import order_event_stream, user_order_event_groups
+from .schedule_reminders import schedule_reminder_default_message, send_schedule_sms
 from users.permissions import LocationBasedPermission
 from users.models import Location
 
 import logging
 
 logger = logging.getLogger(__name__)
-
-
-def send_schedule_sms(phone, message):
-    from services.sms_service import AfricasTalkingSMSService
-
-    return AfricasTalkingSMSService().send_sms(phone, message)
 
 
 class IsScheduleAdmin(permissions.BasePermission):
@@ -72,9 +67,7 @@ class ScheduleEntryReminderView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        date_text = f'{entry.date:%A}, {entry.date.day} {entry.date:%B} {entry.date.year}'
-        time_text = entry.time.strftime('%I:%M %p').lstrip('0')
-        message = f'Reminder: You have {entry.title} booked for {date_text} at {time_text}.'
+        message = entry.reminder_message.strip() or schedule_reminder_default_message(entry)
         result = send_schedule_sms(entry.phone, message)
 
         if not result or result.get('status') != 'success':

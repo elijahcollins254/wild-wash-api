@@ -544,7 +544,11 @@ class ScheduleEntry(models.Model):
     date = models.DateField(db_index=True)
     time = models.TimeField()
     completed = models.BooleanField(default=False)
+    automatic_reminder_enabled = models.BooleanField(default=False)
+    reminder_message = models.TextField(blank=True, default='')
     reminder_sent_at = models.DateTimeField(null=True, blank=True)
+    automatic_reminder_sent_at = models.DateTimeField(null=True, blank=True)
+    automatic_reminder_last_error = models.TextField(blank=True, default='')
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         null=True,

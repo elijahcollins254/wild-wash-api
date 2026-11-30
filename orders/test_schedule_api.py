@@ -1,11 +1,14 @@
+from datetime import datetime
 from uuid import uuid4
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 from django.contrib.auth import get_user_model
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
 from .models import ScheduleEntry
+from .schedule_reminders import send_due_schedule_reminder
 
 
 User = get_user_model()
@@ -47,6 +50,7 @@ class ScheduleEntryApiTests(APITestCase):
         self.assertEqual(response.status_code, 201)
         entry_id = response.data['id']
         self.assertEqual(response.data['phone'], '+254712345678')
+        self.assertFalse(response.data['automatic_reminder_enabled'])
         self.assertEqual(response.data['created_by'], self.admin.id)
         self.assertTrue(ScheduleEntry.objects.filter(pk=entry_id, created_by=self.admin).exists())
 
@@ -63,6 +67,36 @@ class ScheduleEntryApiTests(APITestCase):
         response = self.client.delete(detail_url)
         self.assertEqual(response.status_code, 204)
         self.assertFalse(ScheduleEntry.objects.filter(pk=entry_id).exists())
+
+    def test_admin_can_save_custom_automatic_reminder(self):
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.post(self.list_url, {
+            'title': 'Laundry pickup',
+            'phone': '+254712345678',
+            'date': '2026-12-01',
+            'time': '09:30',
+            'automatic_reminder_enabled': True,
+            'reminder_message': 'Our driver is on the way.',
+        })
+
+        self.assertEqual(response.status_code, 201)
+        self.assertTrue(response.data['automatic_reminder_enabled'])
+        self.assertEqual(response.data['reminder_message'], 'Our driver is on the way.')
+        self.assertIsNone(response.data['automatic_reminder_sent_at'])
+
+    def test_automatic_reminder_requires_a_phone_number(self):
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.post(self.list_url, {
+            'title': 'Laundry pickup',
+            'date': '2026-12-01',
+            'time': '09:30',
+            'automatic_reminder_enabled': True,
+        })
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('phone', response.data)
 
     def test_non_admin_staff_and_customers_cannot_access_schedule(self):
         for user in (self.staff, self.customer, None):
@@ -158,6 +192,7 @@ class ScheduleEntryApiTests(APITestCase):
             date='2026-12-01',
             time='09:30',
             reminder_sent_at=timezone.now(),
+            automatic_reminder_sent_at=timezone.now(),
             created_by=self.admin,
         )
         self.client.force_authenticate(user=self.admin)
@@ -168,6 +203,57 @@ class ScheduleEntryApiTests(APITestCase):
         self.assertIsNone(response.data['reminder_sent_at'])
         entry.refresh_from_db()
         self.assertIsNone(entry.reminder_sent_at)
+        self.assertIsNone(entry.automatic_reminder_sent_at)
+
+    def test_automatic_reminder_sends_once_at_scheduled_nairobi_time(self):
+        entry = ScheduleEntry.objects.create(
+            title='Laundry pickup',
+            phone='+254712345678',
+            date='2026-12-01',
+            time='09:30',
+            automatic_reminder_enabled=True,
+            reminder_message='Our driver is on the way.',
+            created_by=self.admin,
+        )
+        before_due = datetime(2026, 12, 1, 9, 29, tzinfo=ZoneInfo('Africa/Nairobi'))
+        due = datetime(2026, 12, 1, 9, 30, tzinfo=ZoneInfo('Africa/Nairobi'))
+
+        with patch('orders.schedule_reminders.send_schedule_sms') as send_schedule_sms:
+            send_schedule_sms.return_value = {'status': 'success', 'message': 'sent'}
+
+            self.assertEqual(send_due_schedule_reminder(entry.pk, before_due), 'skipped')
+            self.assertEqual(send_due_schedule_reminder(entry.pk, due), 'sent')
+            self.assertEqual(send_due_schedule_reminder(entry.pk, due), 'skipped')
+
+        send_schedule_sms.assert_called_once_with('+254712345678', 'Our driver is on the way.')
+        entry.refresh_from_db()
+        self.assertIsNotNone(entry.automatic_reminder_sent_at)
+        self.assertEqual(entry.automatic_reminder_last_error, '')
+
+    def test_automatic_reminder_failure_is_saved_and_retried(self):
+        entry = ScheduleEntry.objects.create(
+            title='Laundry pickup',
+            phone='+254712345678',
+            date='2026-12-01',
+            time='09:30',
+            automatic_reminder_enabled=True,
+            created_by=self.admin,
+        )
+        due = datetime(2026, 12, 1, 9, 30, tzinfo=ZoneInfo('Africa/Nairobi'))
+
+        with patch('orders.schedule_reminders.send_schedule_sms') as send_schedule_sms:
+            send_schedule_sms.side_effect = [
+                {'status': 'error', 'message': 'Provider unavailable'},
+                {'status': 'success', 'message': 'sent'},
+            ]
+            self.assertEqual(send_due_schedule_reminder(entry.pk, due), 'failed')
+            entry.refresh_from_db()
+            self.assertEqual(entry.automatic_reminder_last_error, 'Provider unavailable')
+            self.assertEqual(send_due_schedule_reminder(entry.pk, due), 'sent')
+
+        entry.refresh_from_db()
+        self.assertIsNotNone(entry.automatic_reminder_sent_at)
+        self.assertEqual(entry.automatic_reminder_last_error, '')
 
     def test_completed_entry_cannot_receive_reminder(self):
         entry = ScheduleEntry.objects.create(

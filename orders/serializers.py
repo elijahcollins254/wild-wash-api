@@ -21,20 +21,56 @@ class ScheduleEntrySerializer(serializers.ModelSerializer):
             'date',
             'time',
             'completed',
+            'automatic_reminder_enabled',
+            'reminder_message',
             'reminder_sent_at',
+            'automatic_reminder_sent_at',
+            'automatic_reminder_last_error',
             'created_by',
             'created_at',
             'updated_at',
         ]
-        read_only_fields = ['id', 'reminder_sent_at', 'created_by', 'created_at', 'updated_at']
+        read_only_fields = [
+            'id',
+            'reminder_sent_at',
+            'automatic_reminder_sent_at',
+            'automatic_reminder_last_error',
+            'created_by',
+            'created_at',
+            'updated_at',
+        ]
+
+    def validate_reminder_message(self, value):
+        if len(value) > 1600:
+            raise serializers.ValidationError('Reminder messages cannot exceed 1600 characters.')
+        return value
+
+    def validate(self, attrs):
+        phone = attrs.get('phone', getattr(self.instance, 'phone', ''))
+        automatic_reminder_enabled = attrs.get(
+            'automatic_reminder_enabled',
+            getattr(self.instance, 'automatic_reminder_enabled', False),
+        )
+        if automatic_reminder_enabled and not phone.strip():
+            raise serializers.ValidationError({
+                'phone': 'A phone number is required to enable automatic reminders.',
+            })
+        return attrs
 
     def update(self, instance, validated_data):
-        reminder_fields = ('title', 'phone', 'date', 'time')
+        event_fields = ('title', 'phone', 'date', 'time')
+        if any(
+            field in validated_data and validated_data[field] != getattr(instance, field)
+            for field in event_fields
+        ):
+            instance.reminder_sent_at = None
+        reminder_fields = event_fields + ('automatic_reminder_enabled', 'reminder_message')
         if any(
             field in validated_data and validated_data[field] != getattr(instance, field)
             for field in reminder_fields
         ):
-            instance.reminder_sent_at = None
+            instance.automatic_reminder_sent_at = None
+            instance.automatic_reminder_last_error = ''
         return super().update(instance, validated_data)
 
 
