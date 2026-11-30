@@ -15,11 +15,15 @@ from .views import (
     OrderEventsView,
     PartnerCreateOrderView,
     PartnerOrderTrackingView,
+    ScheduleEntryListView,
+    ScheduleEntryDetailView,
 )
 
 urlpatterns = [
     path('', OrderListCreateView.as_view(), name='order-list'),
     path('events/', OrderEventsView.as_view(), name='order-events'),
+    path('scheduled/', ScheduleEntryListView.as_view(), name='scheduled-order-list'),
+    path('scheduled/<int:pk>/', ScheduleEntryDetailView.as_view(), name='scheduled-order-detail'),
     path('washer-analytics/', WasherAnalyticsView.as_view(), name='washer-analytics'),
     path('assign-location/', AssignOrderLocationView.as_view(), name='order-assign-location'),
     path('update/', OrderUpdateView.as_view(), name='order-update'),

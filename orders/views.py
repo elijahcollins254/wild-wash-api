@@ -9,8 +9,8 @@ from rest_framework.authentication import SessionAuthentication, TokenAuthentica
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from .models import Order, OrderReview
-from .serializers import OrderListSerializer, OrderCreateSerializer, OrderReviewSerializer
+from .models import Order, OrderReview, ScheduleEntry
+from .serializers import OrderListSerializer, OrderCreateSerializer, OrderReviewSerializer, ScheduleEntrySerializer
 from .events import order_event_stream, user_order_event_groups
 from users.permissions import LocationBasedPermission
 from users.models import Location
@@ -18,6 +18,34 @@ from users.models import Location
 import logging
 
 logger = logging.getLogger(__name__)
+
+
+class IsScheduleAdmin(permissions.BasePermission):
+    message = 'Administrator access is required.'
+
+    def has_permission(self, request, view):
+        user = request.user
+        return bool(
+            user
+            and user.is_authenticated
+            and (user.is_superuser or (user.is_staff and user.role == 'admin'))
+        )
+
+
+class ScheduleEntryListView(generics.ListCreateAPIView):
+    queryset = ScheduleEntry.objects.all()
+    serializer_class = ScheduleEntrySerializer
+    permission_classes = [IsScheduleAdmin]
+    pagination_class = None
+
+    def perform_create(self, serializer):
+        serializer.save(created_by=self.request.user)
+
+
+class ScheduleEntryDetailView(generics.RetrieveUpdateDestroyAPIView):
+    queryset = ScheduleEntry.objects.all()
+    serializer_class = ScheduleEntrySerializer
+    permission_classes = [IsScheduleAdmin]
 
 
 def partner_order_url(code, suffix=''):

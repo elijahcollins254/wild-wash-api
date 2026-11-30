@@ -534,3 +534,28 @@ class OrderReview(models.Model):
 
     def __str__(self):
         return f'{self.order.code} review ({self.rating}/5)'
+
+
+class ScheduleEntry(models.Model):
+    title = models.CharField(max_length=100)
+    customer = models.CharField(max_length=80, blank=True, default='')
+    reference = models.CharField(max_length=40, blank=True, default='')
+    date = models.DateField(db_index=True)
+    time = models.TimeField()
+    completed = models.BooleanField(default=False)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='schedule_entries',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['date', 'time', 'created_at']
+        indexes = [models.Index(fields=['date', 'time'])]
+
+    def __str__(self):
+        return f'{self.title} ({self.date} {self.time})'

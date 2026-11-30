@@ -1,12 +1,30 @@
 # orders/serializers.py
 from rest_framework import serializers
 from django.contrib.auth import get_user_model
-from .models import Order, OrderItem, OrderReview
+from .models import Order, OrderItem, OrderReview, ScheduleEntry
 from services.models import Service
 from users.models import Location
 from decimal import Decimal
 
 User = get_user_model()
+
+
+class ScheduleEntrySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ScheduleEntry
+        fields = [
+            'id',
+            'title',
+            'customer',
+            'reference',
+            'date',
+            'time',
+            'completed',
+            'created_by',
+            'created_at',
+            'updated_at',
+        ]
+        read_only_fields = ['id', 'created_by', 'created_at', 'updated_at']
 
 
 class OrderReviewSerializer(serializers.ModelSerializer):
