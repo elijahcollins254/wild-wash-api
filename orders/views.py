@@ -364,7 +364,10 @@ class PartnerOrderTrackingView(APIView):
             'order_type': order.order_type,
             'created_at': order.created_at,
             'status': order.status,
+            'customer_name': order.customer_name,
+            'customer_phone': order.customer_phone,
             'address': partner_order_address(order),
+            'service_location': order.service_location.name if order.service_location else None,
             'service_name': order.service.name if order.service else None,
             'services_list': [
                 {'id': service.id, 'name': service.name, 'price': float(service.price)}

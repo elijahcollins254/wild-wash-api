@@ -387,7 +387,7 @@ class PartnerOrderOnboardingTests(DjangoTestCase):
 		listed_order = next(item for item in order_list.data['results'] if item['code'] == order.code)
 		self.assertEqual(listed_order['created_by']['username'], self.partner.username)
 
-	def test_guest_tracking_exposes_no_customer_phone(self):
+	def test_guest_tracking_includes_customer_details_and_location(self):
 		order = Order.objects.create(
 			code=f'WW-TRACK-{uuid4().hex[:16]}',
 			order_type='partner',
@@ -402,8 +402,10 @@ class PartnerOrderOnboardingTests(DjangoTestCase):
 
 		self.assertEqual(response.status_code, 200)
 		self.assertEqual(response.data['code'], order.code)
+		self.assertEqual(response.data['customer_name'], order.customer_name)
+		self.assertEqual(response.data['customer_phone'], order.customer_phone)
 		self.assertEqual(response.data['address'], 'Partner Laundry')
-		self.assertNotIn('customer_phone', response.data)
+		self.assertEqual(response.data['service_location'], self.location.name)
 		self.assertNotIn('pickup_address', response.data)
 
 	def test_guest_can_check_partner_payment_status(self):
