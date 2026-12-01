@@ -22,6 +22,7 @@ class ScheduleEntrySerializer(serializers.ModelSerializer):
             'time',
             'completed',
             'automatic_reminder_enabled',
+            'reminder_lead_minutes',
             'reminder_message',
             'reminder_sent_at',
             'automatic_reminder_sent_at',
@@ -64,7 +65,11 @@ class ScheduleEntrySerializer(serializers.ModelSerializer):
             for field in event_fields
         ):
             instance.reminder_sent_at = None
-        reminder_fields = event_fields + ('automatic_reminder_enabled', 'reminder_message')
+        reminder_fields = event_fields + (
+            'automatic_reminder_enabled',
+            'reminder_lead_minutes',
+            'reminder_message',
+        )
         if any(
             field in validated_data and validated_data[field] != getattr(instance, field)
             for field in reminder_fields

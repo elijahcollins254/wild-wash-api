@@ -537,6 +537,16 @@ class OrderReview(models.Model):
 
 
 class ScheduleEntry(models.Model):
+    REMINDER_LEAD_TIME_CHOICES = [
+        (0, 'At scheduled time'),
+        (60, '1 hour before'),
+        (120, '2 hours before'),
+        (180, '3 hours before'),
+        (360, '6 hours before'),
+        (720, '12 hours before'),
+        (1440, '24 hours before'),
+    ]
+
     title = models.CharField(max_length=100)
     customer = models.CharField(max_length=80, blank=True, default='')
     phone = models.CharField(max_length=20, blank=True, default='')
@@ -545,6 +555,10 @@ class ScheduleEntry(models.Model):
     time = models.TimeField()
     completed = models.BooleanField(default=False)
     automatic_reminder_enabled = models.BooleanField(default=False)
+    reminder_lead_minutes = models.PositiveSmallIntegerField(
+        choices=REMINDER_LEAD_TIME_CHOICES,
+        default=0,
+    )
     reminder_message = models.TextField(blank=True, default='')
     reminder_sent_at = models.DateTimeField(null=True, blank=True)
     automatic_reminder_sent_at = models.DateTimeField(null=True, blank=True)

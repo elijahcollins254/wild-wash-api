@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from django.db import transaction
@@ -43,7 +43,8 @@ def send_due_schedule_reminder(entry_id, now=None):
             return 'skipped'
 
         scheduled_at = datetime.combine(entry.date, entry.time).replace(tzinfo=SCHEDULE_TIME_ZONE)
-        if scheduled_at > local_now:
+        reminder_at = scheduled_at - timedelta(minutes=entry.reminder_lead_minutes)
+        if reminder_at > local_now:
             return 'skipped'
 
         message = entry.reminder_message.strip() or schedule_reminder_default_message(entry)
@@ -87,7 +88,7 @@ def process_due_schedule_reminders(now=None):
         automatic_reminder_enabled=True,
         completed=False,
         automatic_reminder_sent_at__isnull=True,
-        date__lte=local_today,
+        date__lte=local_today + timedelta(days=1),
     ).values_list('pk', flat=True)
 
     counts = {'sent': 0, 'failed': 0, 'skipped': 0}

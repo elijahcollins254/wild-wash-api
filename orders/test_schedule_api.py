@@ -8,7 +8,7 @@ from django.utils import timezone
 from rest_framework.test import APITestCase
 
 from .models import ScheduleEntry
-from .schedule_reminders import send_due_schedule_reminder
+from .schedule_reminders import process_due_schedule_reminders, send_due_schedule_reminder
 
 
 User = get_user_model()
@@ -77,11 +77,13 @@ class ScheduleEntryApiTests(APITestCase):
             'date': '2026-12-01',
             'time': '09:30',
             'automatic_reminder_enabled': True,
+            'reminder_lead_minutes': 1440,
             'reminder_message': 'Our driver is on the way.',
         })
 
         self.assertEqual(response.status_code, 201)
         self.assertTrue(response.data['automatic_reminder_enabled'])
+        self.assertEqual(response.data['reminder_lead_minutes'], 1440)
         self.assertEqual(response.data['reminder_message'], 'Our driver is on the way.')
         self.assertIsNone(response.data['automatic_reminder_sent_at'])
 
@@ -205,6 +207,28 @@ class ScheduleEntryApiTests(APITestCase):
         self.assertIsNone(entry.reminder_sent_at)
         self.assertIsNone(entry.automatic_reminder_sent_at)
 
+    def test_changing_reminder_lead_time_resets_automatic_send_status(self):
+        entry = ScheduleEntry.objects.create(
+            title='Laundry pickup',
+            phone='+254712345678',
+            date='2026-12-01',
+            time='09:30',
+            automatic_reminder_enabled=True,
+            reminder_lead_minutes=60,
+            automatic_reminder_sent_at=timezone.now(),
+            created_by=self.admin,
+        )
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.patch(
+            f'{self.list_url}{entry.pk}/',
+            {'reminder_lead_minutes': 1440},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['reminder_lead_minutes'], 1440)
+        self.assertIsNone(response.data['automatic_reminder_sent_at'])
+
     def test_automatic_reminder_sends_once_at_scheduled_nairobi_time(self):
         entry = ScheduleEntry.objects.create(
             title='Laundry pickup',
@@ -212,11 +236,12 @@ class ScheduleEntryApiTests(APITestCase):
             date='2026-12-01',
             time='09:30',
             automatic_reminder_enabled=True,
+            reminder_lead_minutes=60,
             reminder_message='Our driver is on the way.',
             created_by=self.admin,
         )
-        before_due = datetime(2026, 12, 1, 9, 29, tzinfo=ZoneInfo('Africa/Nairobi'))
-        due = datetime(2026, 12, 1, 9, 30, tzinfo=ZoneInfo('Africa/Nairobi'))
+        before_due = datetime(2026, 12, 1, 8, 29, tzinfo=ZoneInfo('Africa/Nairobi'))
+        due = datetime(2026, 12, 1, 8, 30, tzinfo=ZoneInfo('Africa/Nairobi'))
 
         with patch('orders.schedule_reminders.send_schedule_sms') as send_schedule_sms:
             send_schedule_sms.return_value = {'status': 'success', 'message': 'sent'}
@@ -229,6 +254,26 @@ class ScheduleEntryApiTests(APITestCase):
         entry.refresh_from_db()
         self.assertIsNotNone(entry.automatic_reminder_sent_at)
         self.assertEqual(entry.automatic_reminder_last_error, '')
+
+    def test_24_hour_reminder_is_selected_and_sent_on_the_previous_day(self):
+        ScheduleEntry.objects.create(
+            title='Laundry pickup',
+            phone='+254712345678',
+            date='2026-12-01',
+            time='09:30',
+            automatic_reminder_enabled=True,
+            reminder_lead_minutes=1440,
+            created_by=self.admin,
+        )
+        due = datetime(2026, 11, 30, 9, 30, tzinfo=ZoneInfo('Africa/Nairobi'))
+
+        with patch('orders.schedule_reminders.send_schedule_sms') as send_schedule_sms:
+            send_schedule_sms.return_value = {'status': 'success', 'message': 'sent'}
+
+            counts = process_due_schedule_reminders(now=due)
+
+        self.assertEqual(counts['sent'], 1)
+        send_schedule_sms.assert_called_once()
 
     def test_automatic_reminder_failure_is_saved_and_retried(self):
         entry = ScheduleEntry.objects.create(
