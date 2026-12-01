@@ -550,6 +550,7 @@ class ScheduleEntry(models.Model):
     title = models.CharField(max_length=100)
     customer = models.CharField(max_length=80, blank=True, default='')
     phone = models.CharField(max_length=20, blank=True, default='')
+    location = models.CharField(max_length=255, blank=True, default='')
     reference = models.CharField(max_length=40, blank=True, default='')
     date = models.DateField(db_index=True)
     time = models.TimeField()

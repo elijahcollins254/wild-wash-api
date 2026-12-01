@@ -17,6 +17,7 @@ class ScheduleEntrySerializer(serializers.ModelSerializer):
             'title',
             'customer',
             'phone',
+            'location',
             'reference',
             'date',
             'time',

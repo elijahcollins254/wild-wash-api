@@ -42,6 +42,7 @@ class ScheduleEntryApiTests(APITestCase):
             'title': 'Laundry pickup',
             'customer': 'Alex',
             'phone': '+254712345678',
+            'location': 'Westlands, Nairobi',
             'reference': 'WW-123',
             'date': '2026-12-01',
             'time': '09:30',
@@ -50,6 +51,7 @@ class ScheduleEntryApiTests(APITestCase):
         self.assertEqual(response.status_code, 201)
         entry_id = response.data['id']
         self.assertEqual(response.data['phone'], '+254712345678')
+        self.assertEqual(response.data['location'], 'Westlands, Nairobi')
         self.assertFalse(response.data['automatic_reminder_enabled'])
         self.assertEqual(response.data['created_by'], self.admin.id)
         self.assertTrue(ScheduleEntry.objects.filter(pk=entry_id, created_by=self.admin).exists())
