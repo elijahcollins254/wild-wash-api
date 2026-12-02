@@ -12,9 +12,19 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from .models import Order, OrderReview, ScheduleEntry
-from .serializers import OrderListSerializer, OrderCreateSerializer, OrderReviewSerializer, ScheduleEntrySerializer
+from .serializers import (
+    OrderListSerializer,
+    OrderCreateSerializer,
+    OrderReviewSerializer,
+    ScheduleEntrySerializer,
+    ScheduleLocationConfirmationSerializer,
+)
 from .events import order_event_stream, user_order_event_groups
-from .schedule_reminders import schedule_reminder_default_message, send_schedule_sms
+from .schedule_reminders import (
+    get_entry_for_location_token,
+    schedule_reminder_default_message,
+    send_schedule_sms_with_location_link,
+)
 from users.permissions import LocationBasedPermission
 from users.models import Location
 
@@ -68,7 +78,14 @@ class ScheduleEntryReminderView(APIView):
             )
 
         message = entry.reminder_message.strip() or schedule_reminder_default_message(entry)
-        result = send_schedule_sms(entry.phone, message)
+        try:
+            result = send_schedule_sms_with_location_link(entry, message)
+        except Exception:
+            logger.exception('Unable to send schedule reminder for entry %s.', entry.pk)
+            return Response(
+                {"detail": "Africa's Talking could not send the reminder. Please try again."},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
 
         if not result or result.get('status') != 'success':
             logger.error(
@@ -84,6 +101,56 @@ class ScheduleEntryReminderView(APIView):
         entry.reminder_sent_at = timezone.now()
         entry.save(update_fields=['reminder_sent_at', 'updated_at'])
         return Response(ScheduleEntrySerializer(entry).data)
+
+
+class ScheduleLocationRequestView(APIView):
+    authentication_classes = []
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request, token):
+        entry = get_entry_for_location_token(token)
+        if entry is None:
+            return Response(
+                {'detail': 'This location request link is invalid or has expired.'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        return Response({
+            'title': entry.title,
+            'customer': entry.customer,
+            'date': entry.date,
+            'time': entry.time,
+            'location': entry.location,
+            'latitude': entry.location_latitude,
+            'longitude': entry.location_longitude,
+            'confirmed_at': entry.location_confirmed_at,
+        })
+
+    def post(self, request, token):
+        entry = get_entry_for_location_token(token)
+        if entry is None:
+            return Response(
+                {'detail': 'This location request link is invalid or has expired.'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        if entry.completed:
+            return Response(
+                {'detail': 'This scheduled event is already completed.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        serializer = ScheduleLocationConfirmationSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        entry.location = serializer.validated_data.get('address', '').strip()
+        entry.location_latitude = serializer.validated_data['latitude']
+        entry.location_longitude = serializer.validated_data['longitude']
+        entry.location_confirmed_at = timezone.now()
+        entry.save(update_fields=[
+            'location',
+            'location_latitude',
+            'location_longitude',
+            'location_confirmed_at',
+            'updated_at',
+        ])
+        return Response({'detail': 'Your location has been shared successfully.'})
 
 
 def partner_order_url(code, suffix=''):

@@ -1,7 +1,10 @@
 import logging
+import hashlib
+import secrets
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
@@ -22,6 +25,59 @@ def schedule_reminder_default_message(entry):
     date_text = f'{entry.date:%A}, {entry.date.day} {entry.date:%B} {entry.date.year}'
     time_text = entry.time.strftime('%I:%M %p').lstrip('0')
     return f'Reminder: You have {entry.title} booked for {date_text} at {time_text}.'
+
+
+def issue_location_request_link(entry):
+    token = secrets.token_urlsafe(32)
+    entry.location_request_token_hash = hashlib.sha256(token.encode('utf-8')).hexdigest()
+    scheduled_at = datetime.combine(entry.date, entry.time).replace(tzinfo=SCHEDULE_TIME_ZONE)
+    entry.location_request_expires_at = max(
+        scheduled_at + timedelta(days=1),
+        timezone.now() + timedelta(days=7),
+    )
+    entry.save(update_fields=[
+        'location_request_token_hash',
+        'location_request_expires_at',
+        'updated_at',
+    ])
+    frontend_url = getattr(settings, 'WILDWASH_FRONTEND_URL', 'https://www.wildwash.co.ke').rstrip('/')
+    return f'{frontend_url}/schedule/location/{token}'
+
+
+def send_schedule_sms_with_location_link(entry, message):
+    link = issue_location_request_link(entry)
+    sms_body = f'{message.strip()}\n\nShare your pickup/delivery location: {link}'
+    try:
+        result = send_schedule_sms(entry.phone, sms_body)
+    except Exception:
+        entry.location_request_token_hash = ''
+        entry.location_request_expires_at = None
+        entry.save(update_fields=[
+            'location_request_token_hash',
+            'location_request_expires_at',
+            'updated_at',
+        ])
+        raise
+
+    if not result or result.get('status') != 'success':
+        entry.location_request_token_hash = ''
+        entry.location_request_expires_at = None
+        entry.save(update_fields=[
+            'location_request_token_hash',
+            'location_request_expires_at',
+            'updated_at',
+        ])
+    return result
+
+
+def get_entry_for_location_token(token):
+    if not token or len(token) > 128:
+        return None
+    token_hash = hashlib.sha256(token.encode('utf-8')).hexdigest()
+    return ScheduleEntry.objects.filter(
+        location_request_token_hash=token_hash,
+        location_request_expires_at__gt=timezone.now(),
+    ).first()
 
 
 def send_due_schedule_reminder(entry_id, now=None):
@@ -49,7 +105,7 @@ def send_due_schedule_reminder(entry_id, now=None):
 
         message = entry.reminder_message.strip() or schedule_reminder_default_message(entry)
         try:
-            result = send_schedule_sms(entry.phone, message)
+            result = send_schedule_sms_with_location_link(entry, message)
         except Exception as error:
             logger.exception('Automatic schedule reminder failed for entry %s.', entry.pk)
             entry.automatic_reminder_last_error = str(error)[:1000]

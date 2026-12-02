@@ -1,14 +1,20 @@
-from datetime import datetime
+import hashlib
+from datetime import datetime, timedelta
 from uuid import uuid4
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from django.contrib.auth import get_user_model
 from django.utils import timezone
+from django.test import override_settings
 from rest_framework.test import APITestCase
 
 from .models import ScheduleEntry
-from .schedule_reminders import process_due_schedule_reminders, send_due_schedule_reminder
+from .schedule_reminders import (
+    issue_location_request_link,
+    process_due_schedule_reminders,
+    send_due_schedule_reminder,
+)
 
 
 User = get_user_model()
@@ -130,24 +136,103 @@ class ScheduleEntryApiTests(APITestCase):
         )
         self.client.force_authenticate(user=self.admin)
 
-        with patch('orders.views.send_schedule_sms') as send_schedule_sms:
+        with patch('orders.schedule_reminders.send_schedule_sms') as send_schedule_sms:
             send_schedule_sms.return_value = {
                 'status': 'success',
                 'message': 'SMS sent successfully',
             }
-            response = self.client.post(f'{self.list_url}{entry.pk}/send-reminder/')
+            with override_settings(WILDWASH_FRONTEND_URL='https://wildwash.example'):
+                response = self.client.post(f'{self.list_url}{entry.pk}/send-reminder/')
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(
-            send_schedule_sms.call_args.args,
-            (
-                '+254712345678',
-                'Reminder: You have Laundry pickup booked for Tuesday, 1 December 2026 at 9:30 AM.',
-            ),
-        )
+        self.assertEqual(send_schedule_sms.call_args.args[0], '+254712345678')
+        sent_message = send_schedule_sms.call_args.args[1]
+        self.assertTrue(sent_message.startswith(
+            'Reminder: You have Laundry pickup booked for Tuesday, 1 December 2026 at 9:30 AM.'
+        ))
+        self.assertIn('Share your pickup/delivery location:', sent_message)
+        self.assertIn('https://wildwash.example/schedule/location/', sent_message)
+        self.assertNotIn('location_request_token_hash', response.data)
         entry.refresh_from_db()
         self.assertIsNotNone(entry.reminder_sent_at)
+        self.assertTrue(entry.location_request_token_hash)
+        self.assertIsNotNone(entry.location_request_expires_at)
         self.assertEqual(response.data['reminder_sent_at'], entry.reminder_sent_at.isoformat().replace('+00:00', 'Z'))
+
+    def test_customer_location_link_shows_limited_details_and_accepts_a_pin(self):
+        entry = ScheduleEntry.objects.create(
+            title='Laundry pickup',
+            customer='Alex',
+            phone='+254712345678',
+            date='2026-12-03',
+            time='10:00',
+            created_by=self.admin,
+        )
+        entry.refresh_from_db()
+        link = issue_location_request_link(entry)
+        token = link.rsplit('/', 1)[1]
+        endpoint = f'/orders/scheduled/location/{token}/'
+
+        details = self.client.get(endpoint)
+        self.assertEqual(details.status_code, 200)
+        self.assertEqual(details.data['title'], 'Laundry pickup')
+        self.assertNotIn('phone', details.data)
+        self.assertNotIn('reference', details.data)
+
+        response = self.client.post(endpoint, {
+            'address': 'Westlands, Nairobi',
+            'latitude': -1.2676,
+            'longitude': 36.8108,
+        })
+
+        self.assertEqual(response.status_code, 200)
+        entry.refresh_from_db()
+        self.assertEqual(entry.location, 'Westlands, Nairobi')
+        self.assertEqual(entry.location_latitude, -1.2676)
+        self.assertEqual(entry.location_longitude, 36.8108)
+        self.assertIsNotNone(entry.location_confirmed_at)
+
+    def test_expired_location_link_cannot_read_or_change_schedule(self):
+        entry = ScheduleEntry.objects.create(
+            title='Laundry pickup',
+            phone='+254712345678',
+            date='2026-12-03',
+            time='10:00',
+            location_request_token_hash=hashlib.sha256(b'expired-token').hexdigest(),
+            location_request_expires_at=timezone.now() - timedelta(minutes=1),
+            created_by=self.admin,
+        )
+
+        response = self.client.post('/orders/scheduled/location/expired-token/', {
+            'address': 'Westlands, Nairobi',
+            'latitude': -1.2676,
+            'longitude': 36.8108,
+        })
+
+        self.assertEqual(response.status_code, 404)
+        entry.refresh_from_db()
+        self.assertEqual(entry.location, '')
+        self.assertIsNone(entry.location_latitude)
+
+    def test_location_link_rejects_out_of_range_coordinates(self):
+        entry = ScheduleEntry.objects.create(
+            title='Laundry pickup',
+            date='2026-12-03',
+            time='10:00',
+        )
+        entry.refresh_from_db()
+        link = issue_location_request_link(entry)
+        token = link.rsplit('/', 1)[1]
+
+        response = self.client.post(f'/orders/scheduled/location/{token}/', {
+            'address': 'Westlands, Nairobi',
+            'latitude': -91,
+            'longitude': 36.8108,
+        })
+
+        self.assertEqual(response.status_code, 400)
+        entry.refresh_from_db()
+        self.assertIsNone(entry.location_latitude)
 
     def test_reminder_requires_phone_and_does_not_call_provider(self):
         entry = ScheduleEntry.objects.create(
@@ -158,7 +243,7 @@ class ScheduleEntryApiTests(APITestCase):
         )
         self.client.force_authenticate(user=self.admin)
 
-        with patch('orders.views.send_schedule_sms') as send_schedule_sms:
+        with patch('orders.schedule_reminders.send_schedule_sms') as send_schedule_sms:
             response = self.client.post(f'{self.list_url}{entry.pk}/send-reminder/')
 
         self.assertEqual(response.status_code, 400)
@@ -177,7 +262,7 @@ class ScheduleEntryApiTests(APITestCase):
         )
         self.client.force_authenticate(user=self.admin)
 
-        with patch('orders.views.send_schedule_sms') as send_schedule_sms:
+        with patch('orders.schedule_reminders.send_schedule_sms') as send_schedule_sms:
             send_schedule_sms.return_value = {
                 'status': 'error',
                 'message': 'Provider unavailable',
@@ -188,6 +273,8 @@ class ScheduleEntryApiTests(APITestCase):
         self.assertIn("Africa's Talking", response.data['detail'])
         entry.refresh_from_db()
         self.assertIsNone(entry.reminder_sent_at)
+        self.assertEqual(entry.location_request_token_hash, '')
+        self.assertIsNone(entry.location_request_expires_at)
 
     def test_schedule_changes_clear_previous_reminder_timestamp(self):
         entry = ScheduleEntry.objects.create(
@@ -208,6 +295,8 @@ class ScheduleEntryApiTests(APITestCase):
         entry.refresh_from_db()
         self.assertIsNone(entry.reminder_sent_at)
         self.assertIsNone(entry.automatic_reminder_sent_at)
+        self.assertEqual(entry.location_request_token_hash, '')
+        self.assertIsNone(entry.location_request_expires_at)
 
     def test_changing_reminder_lead_time_resets_automatic_send_status(self):
         entry = ScheduleEntry.objects.create(
@@ -252,7 +341,10 @@ class ScheduleEntryApiTests(APITestCase):
             self.assertEqual(send_due_schedule_reminder(entry.pk, due), 'sent')
             self.assertEqual(send_due_schedule_reminder(entry.pk, due), 'skipped')
 
-        send_schedule_sms.assert_called_once_with('+254712345678', 'Our driver is on the way.')
+        send_schedule_sms.assert_called_once()
+        self.assertEqual(send_schedule_sms.call_args.args[0], '+254712345678')
+        self.assertIn('Our driver is on the way.', send_schedule_sms.call_args.args[1])
+        self.assertIn('/schedule/location/', send_schedule_sms.call_args.args[1])
         entry.refresh_from_db()
         self.assertIsNotNone(entry.automatic_reminder_sent_at)
         self.assertEqual(entry.automatic_reminder_last_error, '')
@@ -313,7 +405,7 @@ class ScheduleEntryApiTests(APITestCase):
         )
         self.client.force_authenticate(user=self.admin)
 
-        with patch('orders.views.send_schedule_sms') as send_schedule_sms:
+        with patch('orders.schedule_reminders.send_schedule_sms') as send_schedule_sms:
             response = self.client.post(f'{self.list_url}{entry.pk}/send-reminder/')
 
         self.assertEqual(response.status_code, 400)

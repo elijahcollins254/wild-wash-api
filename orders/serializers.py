@@ -18,6 +18,9 @@ class ScheduleEntrySerializer(serializers.ModelSerializer):
             'customer',
             'phone',
             'location',
+            'location_latitude',
+            'location_longitude',
+            'location_confirmed_at',
             'reference',
             'date',
             'time',
@@ -34,6 +37,9 @@ class ScheduleEntrySerializer(serializers.ModelSerializer):
         ]
         read_only_fields = [
             'id',
+            'location_latitude',
+            'location_longitude',
+            'location_confirmed_at',
             'reminder_sent_at',
             'automatic_reminder_sent_at',
             'automatic_reminder_last_error',
@@ -66,6 +72,8 @@ class ScheduleEntrySerializer(serializers.ModelSerializer):
             for field in event_fields
         ):
             instance.reminder_sent_at = None
+            instance.location_request_token_hash = ''
+            instance.location_request_expires_at = None
         reminder_fields = event_fields + (
             'automatic_reminder_enabled',
             'reminder_lead_minutes',
@@ -77,7 +85,23 @@ class ScheduleEntrySerializer(serializers.ModelSerializer):
         ):
             instance.automatic_reminder_sent_at = None
             instance.automatic_reminder_last_error = ''
+        if (
+            'location' in validated_data
+            and validated_data['location'] != instance.location
+        ):
+            instance.location_latitude = None
+            instance.location_longitude = None
+            instance.location_confirmed_at = None
+        if validated_data.get('completed') is True:
+            instance.location_request_token_hash = ''
+            instance.location_request_expires_at = None
         return super().update(instance, validated_data)
+
+
+class ScheduleLocationConfirmationSerializer(serializers.Serializer):
+    address = serializers.CharField(max_length=255, allow_blank=True, required=False, default='')
+    latitude = serializers.FloatField(min_value=-90, max_value=90)
+    longitude = serializers.FloatField(min_value=-180, max_value=180)
 
 
 class OrderReviewSerializer(serializers.ModelSerializer):
