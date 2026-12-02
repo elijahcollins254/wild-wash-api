@@ -22,7 +22,6 @@ from .serializers import (
 from .events import order_event_stream, user_order_event_groups
 from .schedule_reminders import (
     get_entry_for_location_token,
-    schedule_reminder_default_message,
     send_schedule_sms_with_location_link,
 )
 from users.permissions import LocationBasedPermission
@@ -77,9 +76,8 @@ class ScheduleEntryReminderView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        message = entry.reminder_message.strip() or schedule_reminder_default_message(entry)
         try:
-            result = send_schedule_sms_with_location_link(entry, message)
+            result = send_schedule_sms_with_location_link(entry)
         except Exception:
             logger.exception('Unable to send schedule reminder for entry %s.', entry.pk)
             return Response(

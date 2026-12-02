@@ -147,10 +147,9 @@ class ScheduleEntryApiTests(APITestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(send_schedule_sms.call_args.args[0], '+254712345678')
         sent_message = send_schedule_sms.call_args.args[1]
-        self.assertTrue(sent_message.startswith(
-            'Reminder: You have Laundry pickup booked for Tuesday, 1 December 2026 at 9:30 AM.'
-        ))
-        self.assertIn('Share your pickup/delivery location:', sent_message)
+        self.assertTrue(sent_message.startswith('Share your address: '))
+        self.assertNotIn('Share your pickup/delivery location:', sent_message)
+        self.assertNotIn('Reminder:', sent_message)
         self.assertIn('https://wildwash.example/schedule/location/', sent_message)
         self.assertNotIn('location_request_token_hash', response.data)
         entry.refresh_from_db()

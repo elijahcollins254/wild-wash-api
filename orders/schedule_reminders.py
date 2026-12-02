@@ -44,9 +44,9 @@ def issue_location_request_link(entry):
     return f'{frontend_url}/schedule/location/{token}'
 
 
-def send_schedule_sms_with_location_link(entry, message):
+def send_schedule_sms_with_location_link(entry):
     link = issue_location_request_link(entry)
-    sms_body = f'{message.strip()}\n\nShare your pickup/delivery location: {link}'
+    sms_body = f'Share your address: {link}'
     try:
         result = send_schedule_sms(entry.phone, sms_body)
     except Exception:
@@ -103,9 +103,8 @@ def send_due_schedule_reminder(entry_id, now=None):
         if reminder_at > local_now:
             return 'skipped'
 
-        message = entry.reminder_message.strip() or schedule_reminder_default_message(entry)
         try:
-            result = send_schedule_sms_with_location_link(entry, message)
+            result = send_schedule_sms_with_location_link(entry)
         except Exception as error:
             logger.exception('Automatic schedule reminder failed for entry %s.', entry.pk)
             entry.automatic_reminder_last_error = str(error)[:1000]
