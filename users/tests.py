@@ -16,7 +16,13 @@ from rest_framework.reverse import reverse
 from django.test import override_settings
 from orders.models import Order, OrderReview
 
-from .models import CartAddEvent, DataDeletionRequest, KycSubmission, PartnerApplication
+from .models import (
+	CartAddEvent,
+	DataDeletionRequest,
+	KycSubmission,
+	PartnerApplication,
+	UserRoleGrant,
+)
 from services.models import Service, ServiceCategory
 from .events import USER_COUNT_GROUP
 from .storage import kyc_storage
@@ -273,6 +279,20 @@ class RegistrationPhoneValidationTests(APITestCase):
 
 
 class UserProfilePatchTests(APITestCase):
+	def test_profile_returns_primary_and_additional_roles(self):
+		user = User.objects.create_user(
+			username='multi_role_profile',
+			password='StrongPass123',
+			role='admin',
+		)
+		UserRoleGrant.objects.create(user=user, role='rider')
+		self.client.force_authenticate(user=user)
+
+		response = self.client.get('/users/me/')
+
+		self.assertEqual(response.status_code, status.HTTP_200_OK)
+		self.assertCountEqual(response.data['roles'], ['admin', 'rider'])
+
 	def test_partial_update_handles_null_profile_fields(self):
 		user = User.objects.create_user(username='profile_patch_user', password='StrongPass123')
 		self.client.force_authenticate(user=user)
