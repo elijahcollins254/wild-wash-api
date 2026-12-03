@@ -120,8 +120,51 @@ class User(AbstractUser):
             self.phone = format_phone_number(self.phone)
         super().save(*args, **kwargs)
 
+    @property
+    def roles(self):
+        grants = getattr(self, "_prefetched_objects_cache", {}).get("role_grants")
+        if grants is None:
+            grants = UserRoleGrant.objects.filter(user=self)
+        granted_roles = {grant.role for grant in grants}
+        granted_roles.add(self.role)
+        return [
+            role
+            for role, _label in self.ROLE_CHOICES
+            if role in granted_roles
+        ]
+
+    def has_role(self, role):
+        return self.has_any_role((role,))
+
+    def has_any_role(self, roles):
+        roles = set(roles)
+        return self.role in roles or UserRoleGrant.objects.filter(
+            user=self,
+            role__in=roles,
+        ).exists()
+
     def __str__(self):
         return f"{self.username} ({self.role})"
+
+
+class UserRoleGrant(models.Model):
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name="role_grants",
+    )
+    role = models.CharField(max_length=20, choices=User.ROLE_CHOICES)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "role"],
+                name="unique_user_role_grant",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.user.username}: {self.role}"
 
 
 class PartnerApplication(models.Model):

@@ -9,6 +9,8 @@ from .models import (
 	RiderWallet, RiderWalletTransaction,
 	WasherWallet, WasherWalletTransaction,
 )
+from orders.models import Order
+from users.models import UserRoleGrant
 
 
 User = get_user_model()
@@ -31,6 +33,37 @@ class RiderWalletApiTests(TestCase):
 		self.client.force_authenticate(self.customer)
 		response = self.client.get('/riders/wallet/me/')
 		self.assertEqual(response.status_code, 403)
+
+	def test_user_with_additional_rider_role_can_accept_an_order(self):
+		order = Order.objects.create(
+			user=self.customer,
+			code='WW-MULTI-ROLE',
+			pickup_address='Customer pickup address',
+			dropoff_address='Customer dropoff address',
+			status='requested',
+		)
+		self.client.force_authenticate(self.customer)
+		response = self.client.post(
+			'/orders/rider/',
+			{'order_id': order.id, 'action': 'accept'},
+			format='json',
+		)
+		self.assertEqual(response.status_code, 403)
+
+		self.admin.role = 'admin'
+		self.admin.save(update_fields=['role'])
+		UserRoleGrant.objects.create(user=self.admin, role='rider')
+		self.client.force_authenticate(self.admin)
+		response = self.client.post(
+			'/orders/rider/',
+			{'order_id': order.id, 'action': 'accept'},
+			format='json',
+		)
+
+		self.assertEqual(response.status_code, 200)
+		order.refresh_from_db()
+		self.assertEqual(order.rider, self.admin)
+		self.assertEqual(order.status, 'in_progress')
 
 	def test_admin_credit_requires_reason_and_audits_admin(self):
 		self.client.force_authenticate(self.admin)

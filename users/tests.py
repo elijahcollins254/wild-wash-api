@@ -304,7 +304,11 @@ class UserProfilePatchTests(APITestCase):
 		user = User.objects.create_user(username='partner_applicant', password='StrongPass123')
 		self.client.force_authenticate(user=user)
 
-		response = self.client.patch('/users/me/', {'role': 'washer', 'staff_type': 'washer'}, format='json')
+		response = self.client.patch(
+			'/users/me/',
+			{'role': 'washer', 'roles': ['customer', 'washer'], 'staff_type': 'washer'},
+			format='json',
+		)
 
 		self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 		user.refresh_from_db()

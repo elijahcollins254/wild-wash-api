@@ -45,7 +45,7 @@ class IsScheduleAdmin(permissions.BasePermission):
         return bool(
             user
             and user.is_authenticated
-            and (user.is_superuser or (user.is_staff and user.role == 'admin'))
+            and (user.is_superuser or (user.is_staff and user.has_role('admin')))
         )
 
 
@@ -273,7 +273,7 @@ class WasherAnalyticsView(APIView):
 
     def get(self, request):
         user = request.user
-        if user.staff_type != 'washer' and user.role != 'washer':
+        if user.staff_type != 'washer' and not user.has_role('washer'):
             return Response({'detail': 'Washer access required.'}, status=status.HTTP_403_FORBIDDEN)
 
         orders = Order.objects.filter(washer=user).order_by('-created_at')
@@ -480,7 +480,7 @@ class PartnerCreateOrderView(APIView):
 
     def post(self, request, *args, **kwargs):
         user = request.user
-        is_partner = user.role == 'washer' or user.staff_type == 'washer'
+        is_partner = user.has_role('washer') or user.staff_type == 'washer'
         if not is_partner or not user.service_location:
             return Response(
                 {'detail': 'Approved partner access with an assigned service location is required.'},
@@ -591,6 +591,19 @@ class RequestedOrdersListView(generics.ListAPIView):
             rider__isnull=True
         ).select_related('user', 'service', 'service_location').prefetch_related('services').order_by('-created_at')
 
+class IsRiderOrOrderStaff(permissions.BasePermission):
+    def has_permission(self, request, view):
+        user = request.user
+        return bool(
+            user
+            and user.is_authenticated
+            and (
+                user.has_any_role({'rider', 'washer', 'folder'})
+                or user.staff_type in {'washer', 'folder'}
+            )
+        )
+
+
 class RiderOrderListView(generics.ListAPIView):
     """
     GET -> List orders assigned to the authenticated rider
@@ -600,7 +613,7 @@ class RiderOrderListView(generics.ListAPIView):
     Excludes orders with: Cleaning, fumigation, cctv installation, shower installation
     """
     serializer_class = OrderListSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [IsRiderOrOrderStaff]
 
     def get_queryset(self):
         """
@@ -656,6 +669,11 @@ class RiderOrderListView(generics.ListAPIView):
 
     def post(self, request, *args, **kwargs):
         """Accept an order"""
+        if not request.user.has_role('rider'):
+            return Response(
+                {'detail': 'Rider access is required to accept orders.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         order_id = request.data.get('order_id')
         action = request.data.get('action', 'accept')  # 'accept' or 'reject'
 
@@ -795,7 +813,9 @@ class OrderUpdateView(APIView):
             if pickup_rider_id is not None:
                 try:
                     from users.models import User
-                    rider = User.objects.get(id=pickup_rider_id, role='rider', is_active=True)
+                    rider = User.objects.filter(
+                        models.Q(role='rider') | models.Q(role_grants__role='rider')
+                    ).get(id=pickup_rider_id, is_active=True)
                     order.pickup_rider = rider
                     # Also update old rider field for backward compatibility
                     order.rider = rider
@@ -823,7 +843,9 @@ class OrderUpdateView(APIView):
             if delivery_rider_id is not None:
                 try:
                     from users.models import User
-                    rider = User.objects.get(id=delivery_rider_id, role='rider', is_active=True)
+                    rider = User.objects.filter(
+                        models.Q(role='rider') | models.Q(role_grants__role='rider')
+                    ).get(id=delivery_rider_id, is_active=True)
                     order.delivery_rider = rider
                     # If status is ready or pending_delivery, move to assigned_delivery
                     if order.status in ['ready', 'pending_delivery']:
@@ -849,7 +871,9 @@ class OrderUpdateView(APIView):
             if rider_id is not None and not pickup_rider_id and not delivery_rider_id:
                 try:
                     from users.models import User
-                    rider = User.objects.get(id=rider_id, role='rider', is_active=True)
+                    rider = User.objects.filter(
+                        models.Q(role='rider') | models.Q(role_grants__role='rider')
+                    ).get(id=rider_id, is_active=True)
                     old_rider = order.rider
                     
                     # Determine if this is pickup or delivery based on current status
@@ -1444,7 +1468,7 @@ class OrderListCreateView(generics.ListCreateAPIView):
 
         # Role-specific staff accounts may not have Django's is_staff flag set.
         staff_roles = {'admin', 'staff', 'washer', 'folder', 'fumigator'}
-        is_location_staff = user.is_staff or user.role in staff_roles
+        is_location_staff = user.is_staff or user.has_any_role(staff_roles)
 
         # For staff users, filter by their service location
         if user.is_authenticated and is_location_staff and not user.is_superuser:

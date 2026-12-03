@@ -9,6 +9,7 @@ from decimal import Decimal, InvalidOperation
 import requests
 from django.conf import settings
 from django.db import transaction
+from django.db.models import Q
 from rest_framework import viewsets, permissions, status
 from rest_framework.views import APIView
 from rest_framework.response import Response
@@ -23,7 +24,7 @@ logger = logging.getLogger(__name__)
 
 
 def _is_rider(user):
-    return getattr(user, 'role', None) == 'rider'
+    return user.has_role('rider')
 
 
 def _can_manage_rider_wallet(admin_user, rider):
@@ -80,7 +81,7 @@ class RiderWalletView(APIView):
     owner_label = 'Rider'
 
     def _is_owner(self, user):
-        return getattr(user, 'role', None) == self.required_role
+        return user.has_role(self.required_role)
 
     def _get_wallet(self, user, **defaults):
         return self.wallet_model.objects.get_or_create(
@@ -195,7 +196,7 @@ class WasherWalletView(RiderWalletView):
     owner_label = 'Washer'
 
     def _is_owner(self, user):
-        return getattr(user, 'role', None) == 'washer' or getattr(user, 'staff_type', None) == 'washer'
+        return user.has_role('washer') or getattr(user, 'staff_type', None) == 'washer'
 
 
 class AdminWasherWalletsView(APIView):
@@ -206,7 +207,9 @@ class AdminWasherWalletsView(APIView):
         from django.contrib.auth import get_user_model
         from django.db.models import Q
         User = get_user_model()
-        washers = User.objects.filter(Q(role='washer') | Q(staff_type='washer')).distinct().order_by('first_name', 'username')
+        washers = User.objects.filter(
+            Q(role='washer') | Q(role_grants__role='washer') | Q(staff_type='washer')
+        ).distinct().order_by('first_name', 'username')
         if not request.user.is_superuser:
             if not request.user.is_staff or not request.user.service_location_id:
                 return Response({'detail': 'You do not have permission to manage washer wallets.'}, status=status.HTTP_403_FORBIDDEN)
@@ -232,7 +235,9 @@ class AdminWasherWalletCreditView(APIView):
         from django.contrib.auth import get_user_model
         from django.db.models import Q
         User = get_user_model()
-        washer = User.objects.filter(pk=washer_id).filter(Q(role='washer') | Q(staff_type='washer')).first()
+        washer = User.objects.filter(pk=washer_id).filter(
+            Q(role='washer') | Q(role_grants__role='washer') | Q(staff_type='washer')
+        ).first()
         if washer is None:
             return Response({'detail': 'Washer not found.'}, status=status.HTTP_404_NOT_FOUND)
         if not _can_manage_rider_wallet(request.user, washer):
@@ -271,7 +276,9 @@ class AdminRiderWalletsView(APIView):
     def get(self, request):
         from django.contrib.auth import get_user_model
         User = get_user_model()
-        riders = User.objects.filter(role='rider').order_by('first_name', 'username')
+        riders = User.objects.filter(
+            Q(role='rider') | Q(role_grants__role='rider')
+        ).distinct().order_by('first_name', 'username')
         if not request.user.is_superuser:
             if not request.user.is_staff or not request.user.service_location_id:
                 return Response({'detail': 'You do not have permission to manage rider wallets.'}, status=status.HTTP_403_FORBIDDEN)
@@ -296,7 +303,9 @@ class AdminRiderWalletCreditView(APIView):
     def post(self, request, rider_id):
         from django.contrib.auth import get_user_model
         User = get_user_model()
-        rider = User.objects.filter(pk=rider_id, role='rider').first()
+        rider = User.objects.filter(pk=rider_id).filter(
+            Q(role='rider') | Q(role_grants__role='rider')
+        ).first()
         if rider is None:
             return Response({'detail': 'Rider not found.'}, status=status.HTTP_404_NOT_FOUND)
         if not _can_manage_rider_wallet(request.user, rider):

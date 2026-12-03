@@ -102,6 +102,7 @@ class StaffCreateSerializer(serializers.ModelSerializer):
 class UserSerializer(serializers.ModelSerializer):
     service_location_display = serializers.SerializerMethodField()
     created_at = serializers.SerializerMethodField()
+    roles = serializers.SerializerMethodField()
     phone = serializers.CharField(required=False, allow_null=True, allow_blank=True)
 
     class Meta:
@@ -113,6 +114,7 @@ class UserSerializer(serializers.ModelSerializer):
             "last_name",
             "phone",
             "role",
+            "roles",
             "staff_type",
             "location",
             "pickup_address",
@@ -132,6 +134,9 @@ class UserSerializer(serializers.ModelSerializer):
             "profile_complete",
         ]
         read_only_fields = ["id", "is_staff", "date_joined"]
+
+    def get_roles(self, obj):
+        return obj.roles
 
     def get_service_location_display(self, obj):
         if obj.service_location:

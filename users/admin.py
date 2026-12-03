@@ -1,28 +1,30 @@
 from django.contrib import admin, messages
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
-from django.contrib.auth import get_user_model
+from django.contrib.auth.forms import UserChangeForm, UserCreationForm
 from django.core.exceptions import ValidationError
 from django.db.models import Avg, Count, Exists, OuterRef, Q
+from django import forms
 from django.utils.html import format_html
 from django.utils import timezone
 
-from .models import CartAddEvent, DataDeletionRequest, KycSubmission, Location, PartnerApplication
+from .models import CartAddEvent, DataDeletionRequest, KycSubmission, Location, PartnerApplication, User, UserRoleGrant
 from orders.models import Order
 from .partner_applications import approve_partner_application
 
-User = get_user_model()
-
-
 @admin.action(description="Activate selected partner accounts")
 def activate_selected_partners(modeladmin, request, queryset):
-    partners = queryset.filter(Q(role="washer") | Q(staff_type="washer"))
+    partners = queryset.filter(
+        Q(role="washer") | Q(role_grants__role="washer") | Q(staff_type="washer")
+    ).distinct()
     updated = partners.update(is_active=True)
     modeladmin.message_user(request, f"Activated {updated} partner account(s).", messages.SUCCESS)
 
 
 @admin.action(description="Disable selected partner accounts")
 def disable_selected_partners(modeladmin, request, queryset):
-    partners = queryset.filter(Q(role="washer") | Q(staff_type="washer"))
+    partners = queryset.filter(
+        Q(role="washer") | Q(role_grants__role="washer") | Q(staff_type="washer")
+    ).distinct()
     updated = partners.update(is_active=False)
     modeladmin.message_user(request, f"Disabled {updated} partner account(s).", messages.SUCCESS)
 
@@ -50,16 +52,66 @@ class LocationAdmin(admin.ModelAdmin):
 
 @admin.register(User)
 class UserAdmin(BaseUserAdmin):
+    class UserAdminForm(UserChangeForm):
+        roles = forms.MultipleChoiceField(
+            choices=User.ROLE_CHOICES,
+            widget=forms.CheckboxSelectMultiple,
+            label="Access roles",
+        )
+
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            if self.instance and self.instance.pk and not self.is_bound:
+                self.initial["roles"] = self.instance.roles
+            elif not self.instance.pk and not self.is_bound:
+                self.initial["roles"] = [self.instance.role or "customer"]
+
+        def clean_roles(self):
+            roles = self.cleaned_data["roles"]
+            if not roles:
+                raise forms.ValidationError("Select at least one access role.")
+            return roles
+
+        class Meta(UserChangeForm.Meta):
+            model = User
+            fields = "__all__"
+
+    class UserAdminAddForm(UserCreationForm):
+        roles = forms.MultipleChoiceField(
+            choices=User.ROLE_CHOICES,
+            widget=forms.CheckboxSelectMultiple,
+            label="Access roles",
+        )
+
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            if self.instance and self.instance.pk and not self.is_bound:
+                self.initial["roles"] = self.instance.roles
+            elif not self.instance.pk and not self.is_bound:
+                self.initial["roles"] = [self.instance.role or "customer"]
+
+        def clean_roles(self):
+            roles = self.cleaned_data["roles"]
+            if not roles:
+                raise forms.ValidationError("Select at least one access role.")
+            return roles
+
+        class Meta(UserCreationForm.Meta):
+            model = User
+            fields = "__all__"
+
     list_display = ("id", "username", "email", "phone", "role", "business_name", "service_location", "is_staff", "is_location_admin", "is_active")
     list_filter = ("role", "staff_type", "service_location", "is_staff", "is_location_admin", "is_active")
     search_fields = ("username", "email", "phone")
     ordering = ("id",)
     actions = (activate_selected_partners, disable_selected_partners)
+    form = UserAdminForm
+    add_form = UserAdminAddForm
 
     fieldsets = (
         (None, {"fields": ("username", "password")}),
         ("Personal info", {"fields": ("first_name", "last_name", "email", "phone")}),
-        ("Role & Location", {"fields": ("role", "service_location", "is_location_admin")}),
+        ("Role & Location", {"fields": ("roles", "staff_type", "service_location", "is_location_admin")}),
         ("Permissions", {"fields": ("is_active", "is_staff", "is_superuser", "groups", "user_permissions")}),
         ("Important dates", {"fields": ("last_login", "date_joined")}),
     )
@@ -68,7 +120,7 @@ class UserAdmin(BaseUserAdmin):
         (None, {
             "classes": ("wide",),
             "fields": (
-                "username", "email", "phone", "role", 
+                "username", "email", "phone", "roles",
                 "service_location", "is_location_admin",
                 "password1", "password2", "is_staff", "is_active"
             ),
@@ -76,12 +128,23 @@ class UserAdmin(BaseUserAdmin):
     )
 
     def get_queryset(self, request):
-        qs = super().get_queryset(request)
+        qs = super().get_queryset(request).prefetch_related("role_grants")
         if request.user.is_superuser:
             return qs
         if request.user.is_staff and request.user.service_location:
             return qs.filter(service_location=request.user.service_location)
         return qs.none()
+
+    def save_model(self, request, obj, form, change):
+        selected_roles = form.cleaned_data["roles"]
+        if obj.role not in selected_roles:
+            obj.role = selected_roles[0]
+        super().save_model(request, obj, form, change)
+
+        extra_roles = set(selected_roles) - {obj.role}
+        UserRoleGrant.objects.filter(user=obj).exclude(role__in=extra_roles).delete()
+        for role in extra_roles:
+            UserRoleGrant.objects.get_or_create(user=obj, role=role)
 
     def formfield_for_foreignkey(self, db_field, request, **kwargs):
         if db_field.name == "service_location" and not request.user.is_superuser:

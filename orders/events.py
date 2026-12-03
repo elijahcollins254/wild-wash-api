@@ -22,15 +22,18 @@ def order_event_groups(order):
 
 
 def user_order_event_groups(user):
-    if user.role == 'rider':
-        return ['orders-riders']
+    groups = []
+    if user.has_role('rider'):
+        groups.append('orders-riders')
     if user.is_superuser:
-        return ['orders-staff-all']
-    if user.is_staff or user.role in {'staff', 'washer', 'folder', 'fumigator'}:
+        groups.append('orders-staff-all')
+        return groups
+    if user.is_staff or user.has_any_role({'admin', 'staff', 'washer', 'folder', 'fumigator'}):
         if user.service_location_id:
-            return [staff_orders_group(user.service_location_id)]
-        return []
-    return [customer_orders_group(user.pk)]
+            groups.append(staff_orders_group(user.service_location_id))
+    if not groups:
+        groups.append(customer_orders_group(user.pk))
+    return groups
 
 
 def encode_order_event(order_id=None):

@@ -89,7 +89,7 @@ class UserProfileView(APIView):
 
     def patch(self, request):
         """Update the current user's profile"""
-        protected_fields = {"role", "staff_type", "is_staff", "is_superuser"}
+        protected_fields = {"role", "roles", "staff_type", "is_staff", "is_superuser"}
         if protected_fields.intersection(request.data.keys()):
             return Response(
                 {"detail": "Staff roles and access can only be changed by an administrator."},
@@ -167,7 +167,7 @@ class UserViewSet(viewsets.ModelViewSet):
     """
     Admin-friendly user viewset for managing all users.
     """
-    queryset = User.objects.all().order_by('-id')
+    queryset = User.objects.all().prefetch_related('role_grants').order_by('-id')
     serializer_class = UserSerializer
     permission_classes = [permissions.IsAuthenticated]
 
@@ -1003,6 +1003,7 @@ class MobileGoogleAuthView(APIView):
                 'last_name': user.last_name,
                 'phone': getattr(user, 'phone', ''),
                 'role': user.role,
+                'roles': user.roles,
                 'staff_type': user.staff_type,
                 'is_staff': user.is_staff,
                 'is_superuser': user.is_superuser,

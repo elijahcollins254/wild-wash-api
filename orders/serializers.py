@@ -1,7 +1,7 @@
 # orders/serializers.py
 from rest_framework import serializers
 from django.contrib.auth import get_user_model
-from .models import Order, OrderItem, OrderReview, ScheduleEntry
+from .models import Order, OrderItem, OrderReview, ScheduleEntry, ScheduleEntryRating
 from services.models import Service
 from users.models import Location
 from decimal import Decimal
@@ -10,6 +10,8 @@ User = get_user_model()
 
 
 class ScheduleEntrySerializer(serializers.ModelSerializer):
+    customer_rating = serializers.SerializerMethodField()
+
     class Meta:
         model = ScheduleEntry
         fields = [
@@ -33,6 +35,7 @@ class ScheduleEntrySerializer(serializers.ModelSerializer):
             'automatic_reminder_last_error',
             'rating_request_sent_at',
             'rating_request_last_error',
+            'customer_rating',
             'created_by',
             'created_at',
             'updated_at',
@@ -56,6 +59,18 @@ class ScheduleEntrySerializer(serializers.ModelSerializer):
         if len(value) > 1600:
             raise serializers.ValidationError('Reminder messages cannot exceed 1600 characters.')
         return value
+
+    def get_customer_rating(self, obj):
+        try:
+            review = obj.customer_rating
+        except ScheduleEntryRating.DoesNotExist:
+            return None
+        return {
+            'rating': review.rating,
+            'feedback': review.feedback,
+            'created_at': review.created_at,
+            'updated_at': review.updated_at,
+        }
 
     def validate(self, attrs):
         phone = attrs.get('phone', getattr(self.instance, 'phone', ''))

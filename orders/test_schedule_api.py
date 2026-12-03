@@ -127,6 +127,14 @@ class ScheduleEntryApiTests(APITestCase):
         self.assertEqual(review.rating, 4)
         self.assertEqual(review.feedback, 'Great service, please call before arriving.')
 
+        schedule_response = self.client.get(self.list_url)
+        scheduled_entry = next(item for item in schedule_response.data if item['id'] == entry.pk)
+        self.assertEqual(scheduled_entry['customer_rating']['rating'], 4)
+        self.assertEqual(
+            scheduled_entry['customer_rating']['feedback'],
+            'Great service, please call before arriving.',
+        )
+
         updated_response = self.client.post(rating_url, {
             'rating': 5,
             'feedback': 'Excellent.',
