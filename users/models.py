@@ -2,8 +2,11 @@ from django.contrib.auth.models import AbstractUser
 from django.db import models
 from django.core.exceptions import ValidationError
 from django.utils import timezone
+from .storage import kyc_storage
 import random
 import string
+from pathlib import Path
+from uuid import uuid4
 
 def format_phone_number(phone_number):
     """
@@ -170,6 +173,54 @@ class PartnerApplication(models.Model):
 
     def __str__(self):
         return f"{self.business_name} - {self.user.username} ({self.status})"
+
+
+def kyc_document_upload_path(instance, filename):
+    extension = Path(filename).suffix.lower()
+    return f"kyc/{instance.verification_type}/{instance.user_id}/{uuid4().hex}{extension}"
+
+
+class KycSubmission(models.Model):
+    PURPOSE_CHOICES = (
+        ("partner", "Partner"),
+        ("rider", "Rider"),
+        ("customer", "Customer"),
+    )
+    STATUS_CHOICES = (
+        ("pending", "Pending Review"),
+        ("verified", "Verified"),
+        ("rejected", "Rejected"),
+    )
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="kyc_submissions")
+    partner_application = models.ForeignKey(
+        PartnerApplication,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="kyc_submissions",
+    )
+    verification_type = models.CharField(max_length=30, choices=PURPOSE_CHOICES)
+    front_image = models.ImageField(upload_to=kyc_document_upload_path, storage=kyc_storage)
+    back_image = models.ImageField(upload_to=kyc_document_upload_path, storage=kyc_storage)
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default="pending")
+    reviewer_notes = models.TextField(blank=True, default="")
+    reviewed_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="reviewed_kyc_submissions",
+    )
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.get_verification_type_display()} KYC for {self.user.username} ({self.status})"
 
 
 class PasswordResetCode(models.Model):

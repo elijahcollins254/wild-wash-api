@@ -1,9 +1,11 @@
 # users/serializers.py
 import re
+from pathlib import Path
 
 from django.contrib.auth import get_user_model
+from django.db import transaction
 from rest_framework import serializers
-from .models import DataDeletionRequest, Location, ActivityLog, PartnerApplication, format_phone_number
+from .models import DataDeletionRequest, KycSubmission, Location, ActivityLog, PartnerApplication, format_phone_number
 
 User = get_user_model()
 
@@ -151,6 +153,9 @@ class PartnerApplicationSerializer(serializers.ModelSerializer):
     average_rating = serializers.SerializerMethodField()
     rating_count = serializers.SerializerMethodField()
     account_is_active = serializers.BooleanField(source="user.is_active", read_only=True)
+    id_front_image = serializers.ImageField(write_only=True, required=False)
+    id_back_image = serializers.ImageField(write_only=True, required=False)
+    kyc_status = serializers.SerializerMethodField()
 
     class Meta:
         model = PartnerApplication
@@ -179,6 +184,9 @@ class PartnerApplicationSerializer(serializers.ModelSerializer):
             "reviewer_notes",
             "reviewed_at",
             "created_at",
+            "id_front_image",
+            "id_back_image",
+            "kyc_status",
         ]
         read_only_fields = ["id", "user", "username", "status", "reviewer_notes", "reviewed_at", "created_at"]
 
@@ -194,13 +202,44 @@ class PartnerApplicationSerializer(serializers.ModelSerializer):
     def get_rating_count(self, obj):
         return getattr(obj, "rating_count", 0)
 
+    def get_kyc_status(self, obj):
+        submission = obj.kyc_submissions.filter(verification_type="partner").first()
+        return submission.status if submission else None
+
     def validate(self, attrs):
         user = self.context["request"].user
         if PartnerApplication.objects.filter(user=user, status__in=["pending", "approved"]).exists():
             raise serializers.ValidationError(
                 "You already have a pending or approved partner application."
             )
+        if not attrs.get("id_front_image") or not attrs.get("id_back_image"):
+            raise serializers.ValidationError({
+                "id_front_image": "Upload both the front and back of your ID."
+            })
         return attrs
+
+    def validate_id_front_image(self, value):
+        return self._validate_id_image(value)
+
+    def validate_id_back_image(self, value):
+        return self._validate_id_image(value)
+
+    @staticmethod
+    def _validate_id_image(value):
+        if value.size > 5 * 1024 * 1024:
+            raise serializers.ValidationError("Each ID image must be 5 MB or smaller.")
+        width, height = value.image.size
+        if width * height > 25_000_000:
+            raise serializers.ValidationError("Each ID image must be 25 megapixels or smaller.")
+        image_format = getattr(value.image, "format", None)
+        allowed_extensions = {
+            "JPEG": {".jpg", ".jpeg"},
+            "PNG": {".png"},
+            "WEBP": {".webp"},
+        }
+        if Path(value.name).suffix.lower() not in allowed_extensions.get(image_format, set()):
+            raise serializers.ValidationError("Use a JPEG, PNG, or WebP image.")
+        return value
 
     def validate_phone(self, value):
         return _validate_unique_phone(value, self.context["request"].user)
@@ -220,11 +259,20 @@ class PartnerApplicationSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Longitude must be between -180 and 180.")
         return value
 
+    @transaction.atomic
     def create(self, validated_data):
-        return PartnerApplication.objects.create(
-            user=self.context["request"].user,
-            **validated_data,
+        front_image = validated_data.pop("id_front_image")
+        back_image = validated_data.pop("id_back_image")
+        user = self.context["request"].user
+        application = PartnerApplication.objects.create(user=user, **validated_data)
+        KycSubmission.objects.create(
+            user=user,
+            partner_application=application,
+            verification_type="partner",
+            front_image=front_image,
+            back_image=back_image,
         )
+        return application
 
 
 class UserCreateSerializer(serializers.ModelSerializer):

@@ -3,9 +3,10 @@ from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db.models import Avg, Count, Exists, OuterRef, Q
+from django.utils.html import format_html
 from django.utils import timezone
 
-from .models import CartAddEvent, DataDeletionRequest, Location, PartnerApplication
+from .models import CartAddEvent, DataDeletionRequest, KycSubmission, Location, PartnerApplication
 from orders.models import Order
 from .partner_applications import approve_partner_application
 
@@ -129,6 +130,35 @@ class PartnerApplicationAdmin(admin.ModelAdmin):
     list_select_related = ("user", "reviewed_by")
     actions = ("approve_partner_applications", "reject_partner_applications")
 
+    class KycSubmissionInline(admin.StackedInline):
+        model = KycSubmission
+        extra = 0
+        can_delete = False
+        fields = (
+            "verification_type",
+            "front_image_link",
+            "back_image_link",
+            "status",
+            "reviewer_notes",
+            "reviewed_by",
+            "reviewed_at",
+        )
+        readonly_fields = ("verification_type", "front_image_link", "back_image_link", "reviewed_by", "reviewed_at")
+
+        @admin.display(description="Front of ID")
+        def front_image_link(self, obj):
+            return self.document_link(obj.front_image, "View front image")
+
+        @admin.display(description="Back of ID")
+        def back_image_link(self, obj):
+            return self.document_link(obj.back_image, "View back image")
+
+        @staticmethod
+        def document_link(image, label):
+            return format_html('<a href="{}" target="_blank" rel="noopener">{}</a>', image.url, label) if image else "—"
+
+    inlines = (KycSubmissionInline,)
+
     fieldsets = (
         ("Applicant", {"fields": ("user", "first_name", "last_name", "phone", "email")}),
         ("Business", {"fields": ("business_name", "business_type", "location", "pickup_address", "service_area", "machine_count", "pickup_latitude", "pickup_longitude")}),
@@ -152,6 +182,7 @@ class PartnerApplicationAdmin(admin.ModelAdmin):
             average_rating_value=Avg("user__washed_orders__review__rating"),
             rating_count_value=Count("user__washed_orders__review", distinct=True),
         )
+
 
     @admin.display(description="Applicant", ordering="first_name")
     def applicant_name(self, obj):
@@ -195,7 +226,11 @@ class PartnerApplicationAdmin(admin.ModelAdmin):
         if approved:
             self.message_user(request, f"Approved {approved} partner application(s).", messages.SUCCESS)
         if skipped:
-            self.message_user(request, f"Skipped {skipped} application(s) that were already reviewed.", messages.WARNING)
+            self.message_user(
+                request,
+                f"Could not approve {skipped} application(s). Verify their ID documents and ensure they are pending.",
+                messages.WARNING,
+            )
 
     @admin.action(description="Reject selected partner applications")
     def reject_partner_applications(self, request, queryset):
@@ -207,6 +242,43 @@ class PartnerApplicationAdmin(admin.ModelAdmin):
             updated_at=timezone.now(),
         )
         self.message_user(request, f"Rejected {updated} partner application(s).", messages.SUCCESS)
+
+
+@admin.register(KycSubmission)
+class KycSubmissionAdmin(admin.ModelAdmin):
+    list_display = ("user", "verification_type", "status", "reviewed_by", "created_at")
+    list_filter = ("verification_type", "status", "created_at")
+    search_fields = ("user__username", "user__email", "user__phone")
+    readonly_fields = (
+        "user",
+        "partner_application",
+        "verification_type",
+        "front_image_link",
+        "back_image_link",
+        "created_at",
+        "updated_at",
+    )
+    fields = (
+        "user",
+        "partner_application",
+        "verification_type",
+        "front_image_link",
+        "back_image_link",
+        "status",
+        "reviewer_notes",
+        "reviewed_by",
+        "reviewed_at",
+        "created_at",
+        "updated_at",
+    )
+
+    @admin.display(description="Front of ID")
+    def front_image_link(self, obj):
+        return format_html('<a href="{}" target="_blank" rel="noopener">View front image</a>', obj.front_image.url) if obj.front_image else "—"
+
+    @admin.display(description="Back of ID")
+    def back_image_link(self, obj):
+        return format_html('<a href="{}" target="_blank" rel="noopener">View back image</a>', obj.back_image.url) if obj.back_image else "—"
 
 
 @admin.register(DataDeletionRequest)

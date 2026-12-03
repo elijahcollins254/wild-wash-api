@@ -19,6 +19,8 @@ from .views import (
     ScheduleEntryListView,
     ScheduleEntryDetailView,
     ScheduleEntryReminderView,
+    ScheduleEntryRatingRequestView,
+    ScheduleEntryRatingView,
     ScheduleLocationRequestView,
 )
 
@@ -27,7 +29,9 @@ urlpatterns = [
     path('events/', OrderEventsView.as_view(), name='order-events'),
     path('scheduled/', ScheduleEntryListView.as_view(), name='scheduled-order-list'),
     path('scheduled/location/<str:token>/', ScheduleLocationRequestView.as_view(), name='scheduled-location-request'),
+    path('scheduled/rating/<str:token>/', ScheduleEntryRatingView.as_view(), name='scheduled-order-rating'),
     path('scheduled/<int:pk>/send-reminder/', ScheduleEntryReminderView.as_view(), name='scheduled-order-reminder'),
+    path('scheduled/<int:pk>/send-rating-request/', ScheduleEntryRatingRequestView.as_view(), name='scheduled-order-rating-request'),
     path('scheduled/<int:pk>/', ScheduleEntryDetailView.as_view(), name='scheduled-order-detail'),
     path('washer-analytics/', WasherAnalyticsView.as_view(), name='washer-analytics'),
     path('assign-location/', AssignOrderLocationView.as_view(), name='order-assign-location'),

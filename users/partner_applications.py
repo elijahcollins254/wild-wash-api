@@ -11,6 +11,10 @@ def approve_partner_application(application, reviewer, notes=""):
     if application.status != "pending":
         raise ValidationError(f"Cannot approve an application with status {application.status}.")
 
+    kyc_submission = application.kyc_submissions.filter(verification_type="partner").first()
+    if kyc_submission and kyc_submission.status != "verified":
+        raise ValidationError("Verify the applicant's ID documents before approving this application.")
+
     user = application.user
     for field in [
         "first_name",

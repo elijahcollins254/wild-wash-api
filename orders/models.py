@@ -569,6 +569,10 @@ class ScheduleEntry(models.Model):
     reminder_sent_at = models.DateTimeField(null=True, blank=True)
     automatic_reminder_sent_at = models.DateTimeField(null=True, blank=True)
     automatic_reminder_last_error = models.TextField(blank=True, default='')
+    rating_request_token_hash = models.CharField(max_length=64, blank=True, default='', db_index=True)
+    rating_request_expires_at = models.DateTimeField(null=True, blank=True)
+    rating_request_sent_at = models.DateTimeField(null=True, blank=True)
+    rating_request_last_error = models.TextField(blank=True, default='')
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         null=True,
@@ -585,3 +589,21 @@ class ScheduleEntry(models.Model):
 
     def __str__(self):
         return f'{self.title} ({self.date} {self.time})'
+
+
+class ScheduleEntryRating(models.Model):
+    schedule_entry = models.OneToOneField(
+        ScheduleEntry,
+        on_delete=models.CASCADE,
+        related_name='customer_rating',
+    )
+    rating = models.PositiveSmallIntegerField()
+    feedback = models.TextField(blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'{self.schedule_entry.title} review ({self.rating}/5)'

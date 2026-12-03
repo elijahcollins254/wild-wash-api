@@ -8,6 +8,7 @@ from django.db.models.signals import post_delete, post_save
 from django.dispatch import receiver
 
 from .events import USER_COUNT_GROUP
+from .models import KycSubmission
 
 
 logger = logging.getLogger(__name__)
@@ -37,3 +38,13 @@ def publish_user_count_on_create(sender, created, **kwargs):
 @receiver(post_delete, sender=get_user_model(), dispatch_uid='users.publish_count_on_delete')
 def publish_user_count_on_delete(sender, **kwargs):
     transaction.on_commit(lambda: _publish_user_count(sender), robust=True)
+
+
+@receiver(post_delete, sender=KycSubmission, dispatch_uid="users.delete_kyc_files")
+def delete_kyc_files_on_delete(sender, instance, **kwargs):
+    for field_name in ("front_image", "back_image"):
+        image = getattr(instance, field_name)
+        if image.name:
+            storage = image.storage
+            name = image.name
+            transaction.on_commit(lambda storage=storage, name=name: storage.delete(name))

@@ -11,18 +11,23 @@ from rest_framework.authentication import SessionAuthentication, TokenAuthentica
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from .models import Order, OrderReview, ScheduleEntry
+from .models import Order, OrderReview, ScheduleEntry, ScheduleEntryRating
 from .serializers import (
     OrderListSerializer,
     OrderCreateSerializer,
     OrderReviewSerializer,
     ScheduleEntrySerializer,
+    ScheduleEntryRatingSerializer,
     ScheduleLocationConfirmationSerializer,
 )
 from .events import order_event_stream, user_order_event_groups
 from .schedule_reminders import (
     get_entry_for_location_token,
     send_schedule_sms_with_location_link,
+)
+from .schedule_feedback import (
+    get_entry_for_rating_token,
+    send_schedule_rating_invitation,
 )
 from users.permissions import LocationBasedPermission
 from users.models import Location
@@ -58,6 +63,76 @@ class ScheduleEntryDetailView(generics.RetrieveUpdateDestroyAPIView):
     queryset = ScheduleEntry.objects.all()
     serializer_class = ScheduleEntrySerializer
     permission_classes = [IsScheduleAdmin]
+
+    def perform_update(self, serializer):
+        was_completed = serializer.instance.completed
+        entry = serializer.save()
+        if not was_completed and entry.completed:
+            send_schedule_rating_invitation(entry)
+            entry.refresh_from_db()
+
+
+class ScheduleEntryRatingRequestView(APIView):
+    permission_classes = [IsScheduleAdmin]
+
+    def post(self, request, pk):
+        entry = get_object_or_404(ScheduleEntry, pk=pk)
+        if not entry.completed:
+            return Response(
+                {'detail': 'Mark this scheduled order as completed before requesting a rating.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if entry.rating_request_sent_at:
+            return Response(ScheduleEntrySerializer(entry).data)
+        if not send_schedule_rating_invitation(entry):
+            entry.refresh_from_db()
+            return Response(
+                {
+                    'detail': entry.rating_request_last_error or "Africa's Talking could not send the rating request.",
+                    'entry': ScheduleEntrySerializer(entry).data,
+                },
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        entry.refresh_from_db()
+        return Response(ScheduleEntrySerializer(entry).data)
+
+
+class ScheduleEntryRatingView(APIView):
+    authentication_classes = []
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request, token):
+        entry = get_entry_for_rating_token(token)
+        if entry is None:
+            return Response(
+                {'detail': 'This rating link is invalid or has expired.'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        review = ScheduleEntryRating.objects.filter(schedule_entry=entry).first()
+        return Response({
+            'title': entry.title,
+            'rating': review.rating if review else None,
+            'feedback': review.feedback if review else '',
+        })
+
+    def post(self, request, token):
+        entry = get_entry_for_rating_token(token)
+        if entry is None:
+            return Response(
+                {'detail': 'This rating link is invalid or has expired.'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        serializer = ScheduleEntryRatingSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        review, _ = ScheduleEntryRating.objects.update_or_create(
+            schedule_entry=entry,
+            defaults=serializer.validated_data,
+        )
+        return Response({
+            'rating': review.rating,
+            'feedback': review.feedback,
+            'updated_at': review.updated_at,
+        })
 
 
 class ScheduleEntryReminderView(APIView):

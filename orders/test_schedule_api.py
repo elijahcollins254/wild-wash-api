@@ -9,7 +9,7 @@ from django.utils import timezone
 from django.test import override_settings
 from rest_framework.test import APITestCase
 
-from .models import ScheduleEntry
+from .models import ScheduleEntry, ScheduleEntryRating
 from .schedule_reminders import (
     issue_location_request_link,
     process_due_schedule_reminders,
@@ -67,7 +67,9 @@ class ScheduleEntryApiTests(APITestCase):
         self.assertEqual(len(response.data), 1)
 
         detail_url = f'{self.list_url}{entry_id}/'
-        response = self.client.patch(detail_url, {'completed': True, 'date': '2026-12-02'})
+        with patch('orders.schedule_feedback.send_schedule_sms') as send_schedule_sms:
+            send_schedule_sms.return_value = {'status': 'success', 'message': 'sent'}
+            response = self.client.patch(detail_url, {'completed': True, 'date': '2026-12-02'})
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.data['completed'])
         self.assertEqual(response.data['date'], '2026-12-02')
@@ -75,6 +77,120 @@ class ScheduleEntryApiTests(APITestCase):
         response = self.client.delete(detail_url)
         self.assertEqual(response.status_code, 204)
         self.assertFalse(ScheduleEntry.objects.filter(pk=entry_id).exists())
+
+    def test_completing_entry_sends_rating_sms_and_customer_can_leave_feedback(self):
+        entry = ScheduleEntry.objects.create(
+            title='Deep cleaning',
+            customer='Alex',
+            phone='+254712345678',
+            reference='WW-123',
+            date='2026-12-03',
+            time='10:00',
+            created_by=self.admin,
+        )
+        self.client.force_authenticate(user=self.admin)
+
+        with patch('orders.schedule_feedback.send_schedule_sms') as send_schedule_sms:
+            send_schedule_sms.return_value = {'status': 'success', 'message': 'sent'}
+            with override_settings(WILDWASH_FRONTEND_URL='https://wildwash.example'):
+                completed = self.client.patch(f'{self.list_url}{entry.pk}/', {'completed': True})
+
+        self.assertEqual(completed.status_code, 200)
+        self.assertTrue(completed.data['completed'])
+        self.assertEqual(send_schedule_sms.call_count, 1, completed.data)
+        self.assertIsNotNone(completed.data['rating_request_sent_at'])
+        send_schedule_sms.assert_called_once()
+        self.assertEqual(send_schedule_sms.call_args.args[0], entry.phone)
+        sms_body = send_schedule_sms.call_args.args[1]
+        self.assertIn('rate our service', sms_body)
+        self.assertIn('comment, opinion, or complaint', sms_body)
+        self.assertIn('https://wildwash.example/schedule/rating/', sms_body)
+
+        entry.refresh_from_db()
+        self.assertTrue(entry.rating_request_token_hash)
+        self.assertNotIn(entry.rating_request_token_hash, sms_body)
+        token = sms_body.rsplit('/', 1)[1]
+        rating_url = f'/orders/scheduled/rating/{token}/'
+
+        details = self.client.get(rating_url)
+        self.assertEqual(details.status_code, 200)
+        self.assertEqual(details.data['title'], 'Deep cleaning')
+        self.assertNotIn('phone', details.data)
+        self.assertNotIn('reference', details.data)
+
+        response = self.client.post(rating_url, {
+            'rating': 4,
+            'feedback': 'Great service, please call before arriving.',
+        })
+        self.assertEqual(response.status_code, 200)
+        review = ScheduleEntryRating.objects.get(schedule_entry=entry)
+        self.assertEqual(review.rating, 4)
+        self.assertEqual(review.feedback, 'Great service, please call before arriving.')
+
+        updated_response = self.client.post(rating_url, {
+            'rating': 5,
+            'feedback': 'Excellent.',
+        })
+        self.assertEqual(updated_response.status_code, 200)
+        self.assertEqual(ScheduleEntryRating.objects.filter(schedule_entry=entry).count(), 1)
+        review.refresh_from_db()
+        self.assertEqual(review.rating, 5)
+
+        self.client.patch(f'{self.list_url}{entry.pk}/', {'completed': False})
+        self.client.patch(f'{self.list_url}{entry.pk}/', {'completed': True})
+        send_schedule_sms.assert_called_once()
+
+    def test_failed_rating_sms_is_reported_and_admin_can_retry(self):
+        entry = ScheduleEntry.objects.create(
+            title='Laundry pickup',
+            phone='+254712345678',
+            date='2026-12-03',
+            time='10:00',
+            created_by=self.admin,
+        )
+        self.client.force_authenticate(user=self.admin)
+
+        with patch('orders.schedule_feedback.send_schedule_sms') as send_schedule_sms:
+            send_schedule_sms.side_effect = [
+                {'status': 'error', 'message': 'Provider unavailable'},
+                {'status': 'success', 'message': 'sent'},
+            ]
+            failed = self.client.patch(f'{self.list_url}{entry.pk}/', {'completed': True})
+            self.assertEqual(failed.status_code, 200)
+            self.assertIn('Provider unavailable', failed.data['rating_request_last_error'])
+
+            retried = self.client.post(
+                f'{self.list_url}{entry.pk}/send-rating-request/',
+            )
+
+        self.assertEqual(retried.status_code, 200)
+        self.assertIsNotNone(retried.data['rating_request_sent_at'])
+        self.assertEqual(retried.data['rating_request_last_error'], '')
+        self.assertEqual(send_schedule_sms.call_count, 2)
+        self.assertEqual(
+            [call.args[0] for call in send_schedule_sms.call_args_list],
+            [entry.phone, entry.phone],
+        )
+
+    def test_rating_token_expires_and_rating_validation_is_enforced(self):
+        entry = ScheduleEntry.objects.create(
+            title='Laundry pickup',
+            date='2026-12-03',
+            time='10:00',
+            completed=True,
+        )
+        entry.rating_request_token_hash = hashlib.sha256(b'rating-token').hexdigest()
+        entry.rating_request_expires_at = timezone.now() + timedelta(days=1)
+        entry.save(update_fields=['rating_request_token_hash', 'rating_request_expires_at'])
+
+        rating_url = '/orders/scheduled/rating/rating-token/'
+        invalid_rating = self.client.post(rating_url, {'rating': 6, 'feedback': 'Too high'})
+        self.assertEqual(invalid_rating.status_code, 400)
+        self.assertFalse(ScheduleEntryRating.objects.filter(schedule_entry=entry).exists())
+
+        entry.rating_request_expires_at = timezone.now() - timedelta(seconds=1)
+        entry.save(update_fields=['rating_request_expires_at'])
+        self.assertEqual(self.client.get(rating_url).status_code, 404)
 
     def test_admin_can_save_custom_automatic_reminder(self):
         self.client.force_authenticate(user=self.admin)

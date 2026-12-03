@@ -1,8 +1,13 @@
+import io
+import tempfile
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
 from django.test import TestCase
 from django.contrib.auth import get_user_model
 from django.db import transaction
+from django.core.files.storage import FileSystemStorage
+from django.core.files.uploadedfile import SimpleUploadedFile
+from PIL import Image
 from typing import Any, cast
 from unittest.mock import patch
 from rest_framework.test import APIClient, APITestCase
@@ -11,12 +16,20 @@ from rest_framework.reverse import reverse
 from django.test import override_settings
 from orders.models import Order, OrderReview
 
-from .models import CartAddEvent, DataDeletionRequest, PartnerApplication
+from .models import CartAddEvent, DataDeletionRequest, KycSubmission, PartnerApplication
 from services.models import Service, ServiceCategory
 from .events import USER_COUNT_GROUP
+from .storage import kyc_storage
 
 
 User = get_user_model()
+
+
+def id_image_upload(name="id.jpg", image_format="JPEG"):
+	buffer = io.BytesIO()
+	Image.new("RGB", (4, 4), (32, 64, 96)).save(buffer, format=image_format)
+	mime_type = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp", "BMP": "image/bmp"}[image_format]
+	return SimpleUploadedFile(name, buffer.getvalue(), content_type=mime_type)
 
 
 class PublicUserCountApiTests(APITestCase):
@@ -313,8 +326,33 @@ class UserProfilePatchTests(APITestCase):
 		self.assertEqual(user.role, 'customer')
 
 
+class KycStorageTests(TestCase):
+	@override_settings(KYC_S3_BUCKET_NAME="private-kyc-test", KYC_S3_REGION_NAME="eu-north-1")
+	@patch("storages.backends.s3.S3Storage")
+	def test_configures_private_encrypted_s3_storage(self, s3_storage):
+		kyc_storage()
+
+		s3_storage.assert_called_once_with(
+			bucket_name="private-kyc-test",
+			region_name="eu-north-1",
+			default_acl=None,
+			file_overwrite=False,
+			object_parameters={"ServerSideEncryption": "AES256"},
+			querystring_auth=True,
+			querystring_expire=300,
+		)
+
+
 class PartnerApplicationApiTests(APITestCase):
 	def setUp(self):
+		self._storage_directory = tempfile.TemporaryDirectory()
+		self._original_image_storages = (
+			KycSubmission._meta.get_field("front_image").storage,
+			KycSubmission._meta.get_field("back_image").storage,
+		)
+		test_storage = FileSystemStorage(location=self._storage_directory.name)
+		KycSubmission._meta.get_field("front_image").storage = test_storage
+		KycSubmission._meta.get_field("back_image").storage = test_storage
 		self.user = User.objects.create_user(username='partner_applicant', password='StrongPass123')
 		self.client.force_authenticate(user=self.user)
 		self.application_data = {
@@ -332,21 +370,65 @@ class PartnerApplicationApiTests(APITestCase):
 			'pickup_longitude': '36.810000',
 		}
 
+	def tearDown(self):
+		KycSubmission._meta.get_field("front_image").storage = self._original_image_storages[0]
+		KycSubmission._meta.get_field("back_image").storage = self._original_image_storages[1]
+		self._storage_directory.cleanup()
+		super().tearDown()
+
+	def submit_application(self, data=None):
+		payload = {
+			**self.application_data,
+			"id_front_image": id_image_upload(),
+			"id_back_image": id_image_upload("id-back.jpg"),
+		}
+		if data:
+			payload.update(data)
+		return self.client.post('/users/partner-applications/', payload, format='multipart')
+
 	def test_authenticated_user_can_submit_one_application(self):
-		response = self.client.post('/users/partner-applications/', self.application_data, format='json')
+		response = self.submit_application()
 
 		self.assertEqual(response.status_code, status.HTTP_201_CREATED)
 		self.assertEqual(response.data['status'], 'pending')
 		self.assertEqual(response.data['business_name'], 'Fresh Fold')
 		self.assertEqual(response.data['user'], self.user.id)
+		self.assertEqual(response.data['kyc_status'], 'pending')
+		self.assertNotIn('id_front_image', response.data)
+		submission = KycSubmission.objects.get(partner_application_id=response.data['id'])
+		self.assertTrue(submission.front_image.name.startswith(f'kyc/partner/{self.user.id}/'))
+		self.assertTrue(submission.back_image.name.startswith(f'kyc/partner/{self.user.id}/'))
 		self.user.refresh_from_db()
 		self.assertEqual(self.user.role, 'customer')
 
-		duplicate_response = self.client.post('/users/partner-applications/', self.application_data, format='json')
+		duplicate_response = self.submit_application()
 		self.assertEqual(duplicate_response.status_code, status.HTTP_400_BAD_REQUEST)
 
+	def test_partner_application_requires_valid_front_and_back_id_images(self):
+		missing_images = self.client.post('/users/partner-applications/', self.application_data, format='json')
+		self.assertEqual(missing_images.status_code, status.HTTP_400_BAD_REQUEST)
+
+		invalid_back = self.submit_application({"id_back_image": id_image_upload("id-back.bmp", "BMP")})
+		self.assertEqual(invalid_back.status_code, status.HTTP_400_BAD_REQUEST)
+		self.assertFalse(PartnerApplication.objects.exists())
+
+	def test_deleting_kyc_submission_removes_both_private_files_after_commit(self):
+		response = self.submit_application()
+		submission = KycSubmission.objects.get(partner_application_id=response.data['id'])
+		storage = submission.front_image.storage
+		front_name = submission.front_image.name
+		back_name = submission.back_image.name
+		self.assertTrue(storage.exists(front_name))
+		self.assertTrue(storage.exists(back_name))
+
+		with self.captureOnCommitCallbacks(execute=True):
+			submission.delete()
+
+		self.assertFalse(storage.exists(front_name))
+		self.assertFalse(storage.exists(back_name))
+
 	def test_only_admin_can_approve_and_approval_populates_partner_profile(self):
-		create_response = self.client.post('/users/partner-applications/', self.application_data, format='json')
+		create_response = self.submit_application()
 		application_id = create_response.data['id']
 
 		self.assertEqual(
@@ -356,6 +438,14 @@ class PartnerApplicationApiTests(APITestCase):
 
 		admin = User.objects.create_user(username='partner_admin', password='StrongPass123', is_staff=True)
 		self.client.force_authenticate(user=admin)
+		unverified_response = self.client.post(
+			f'/users/partner-applications/{application_id}/approve/',
+			{},
+			format='json',
+		)
+		self.assertEqual(unverified_response.status_code, status.HTTP_400_BAD_REQUEST)
+		self.assertIn('Verify the applicant', unverified_response.data['detail'])
+		KycSubmission.objects.filter(partner_application_id=application_id).update(status='verified')
 		approve_response = self.client.post(
 			f'/users/partner-applications/{application_id}/approve/',
 			{'notes': 'Approved'},
@@ -394,7 +484,7 @@ class PartnerApplicationApiTests(APITestCase):
 		self.assertEqual(other_user.role, 'customer')
 
 	def test_admin_list_includes_partner_activity_and_ratings(self):
-		application_response = self.client.post('/users/partner-applications/', self.application_data, format='json')
+		application_response = self.submit_application()
 		customer = User.objects.create_user(username='partner_customer', password='StrongPass123')
 		active_order = Order.objects.create(
 			user=customer,
@@ -425,7 +515,8 @@ class PartnerApplicationApiTests(APITestCase):
 		self.assertEqual(application_data['rating_count'], 1)
 
 	def test_admin_can_bulk_disable_and_activate_approved_partners(self):
-		application_response = self.client.post('/users/partner-applications/', self.application_data, format='json')
+		application_response = self.submit_application()
+		KycSubmission.objects.filter(partner_application_id=application_response.data['id']).update(status='verified')
 		admin = User.objects.create_user(username='partner_admin', password='StrongPass123', is_staff=True)
 		self.client.force_authenticate(user=admin)
 		self.client.post(
@@ -450,7 +541,7 @@ class PartnerApplicationApiTests(APITestCase):
 		self.assertTrue(self.user.is_active)
 
 	def test_bulk_account_status_cannot_include_pending_application(self):
-		application_response = self.client.post('/users/partner-applications/', self.application_data, format='json')
+		application_response = self.submit_application()
 		admin = User.objects.create_user(username='partner_admin', password='StrongPass123', is_staff=True)
 		self.client.force_authenticate(user=admin)
 
@@ -465,7 +556,7 @@ class PartnerApplicationApiTests(APITestCase):
 		self.assertTrue(self.user.is_active)
 
 	def test_rejected_application_can_be_resubmitted_without_activating_role(self):
-		create_response = self.client.post('/users/partner-applications/', self.application_data, format='json')
+		create_response = self.submit_application()
 		admin = User.objects.create_user(username='partner_admin', password='StrongPass123', is_staff=True)
 		self.client.force_authenticate(user=admin)
 
@@ -481,6 +572,6 @@ class PartnerApplicationApiTests(APITestCase):
 		self.assertEqual(self.user.role, 'customer')
 
 		self.client.force_authenticate(user=self.user)
-		resubmit_response = self.client.post('/users/partner-applications/', self.application_data, format='json')
+		resubmit_response = self.submit_application()
 		self.assertEqual(resubmit_response.status_code, status.HTTP_201_CREATED)
 		self.assertEqual(resubmit_response.data['status'], 'pending')

@@ -50,6 +50,10 @@ GOOGLE_OAUTH_CLIENT_IDS = tuple(
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+KYC_S3_BUCKET_NAME = os.getenv("KYC_S3_BUCKET_NAME", "").strip()
+KYC_S3_REGION_NAME = os.getenv("KYC_S3_REGION_NAME", "eu-north-1").strip()
+KYC_LOCAL_STORAGE_ROOT = os.getenv("KYC_LOCAL_STORAGE_ROOT", str(BASE_DIR / "private-media"))
+
 
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/4.1/howto/deployment/checklist/

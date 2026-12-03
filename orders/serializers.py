@@ -31,6 +31,8 @@ class ScheduleEntrySerializer(serializers.ModelSerializer):
             'reminder_sent_at',
             'automatic_reminder_sent_at',
             'automatic_reminder_last_error',
+            'rating_request_sent_at',
+            'rating_request_last_error',
             'created_by',
             'created_at',
             'updated_at',
@@ -43,6 +45,8 @@ class ScheduleEntrySerializer(serializers.ModelSerializer):
             'reminder_sent_at',
             'automatic_reminder_sent_at',
             'automatic_reminder_last_error',
+            'rating_request_sent_at',
+            'rating_request_last_error',
             'created_by',
             'created_at',
             'updated_at',
@@ -102,6 +106,11 @@ class ScheduleLocationConfirmationSerializer(serializers.Serializer):
     address = serializers.CharField(max_length=255, allow_blank=True, required=False, default='')
     latitude = serializers.FloatField(min_value=-90, max_value=90)
     longitude = serializers.FloatField(min_value=-180, max_value=180)
+
+
+class ScheduleEntryRatingSerializer(serializers.Serializer):
+    rating = serializers.IntegerField(min_value=1, max_value=5)
+    feedback = serializers.CharField(max_length=1000, allow_blank=True, required=False, default='')
 
 
 class OrderReviewSerializer(serializers.ModelSerializer):
