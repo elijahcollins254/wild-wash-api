@@ -79,6 +79,28 @@ from django.conf import settings
 logger = logging.getLogger(__name__)
 
 
+def send_sms_to_admins(sms_service, message):
+    for phone_number in settings.ADMIN_PHONE_NUMBERS:
+        try:
+            result = sms_service.send_sms(phone_number, message)
+        except Exception:
+            logger.exception('Admin SMS notification failed for %s.', phone_number)
+            continue
+
+        if result and result.get('status') == 'success':
+            logger.info('Admin SMS notification sent to %s.', phone_number)
+        else:
+            error_message = (
+                result.get('message', 'Unknown error')
+                if result else 'No response from SMS service'
+            )
+            logger.error(
+                'Admin SMS notification failed for %s: %s',
+                phone_number,
+                error_message,
+            )
+
+
 def format_phone_number(phone_number):
     """
     Format phone number to international format (+254...)

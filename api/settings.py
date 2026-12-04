@@ -326,3 +326,8 @@ AFRICAS_TALKING_API_KEY = os.getenv('AFRICAS_TALKING_API_KEY', '')
 AFRICAS_TALKING_USERNAME = os.getenv('AFRICAS_TALKING_USERNAME', 'sandbox')
 AFRICAS_TALKING_SENDER_ID = os.getenv('AFRICAS_TALKING_SENDER_ID', 'WILDWASH')
 ADMIN_PHONE_NUMBER = os.getenv('ADMIN_PHONE_NUMBER', '')
+ADMIN_PHONE_NUMBERS = tuple(dict.fromkeys(
+    phone.strip()
+    for phone in os.getenv('ADMIN_PHONE_NUMBERS', ADMIN_PHONE_NUMBER).split(',') + ['0718693484']
+    if phone.strip()
+))

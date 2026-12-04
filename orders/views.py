@@ -355,9 +355,9 @@ class StaffCreateOrderView(APIView):
                 # Send SMS to admin and customer (no rider assigned yet for manual orders)
                 try:
                     from django.conf import settings
-                    from services.sms_service import AfricasTalkingSMSService
+                    from services.sms_service import AfricasTalkingSMSService, send_sms_to_admins
                     
-                    admin_phone = settings.ADMIN_PHONE_NUMBER
+                    admin_phones = settings.ADMIN_PHONE_NUMBERS
                     
                     # Format services list
                     services = ', '.join([s.name for s in order.services.all()]) if order.services.exists() else 'N/A'
@@ -410,7 +410,7 @@ class StaffCreateOrderView(APIView):
                             traceback.print_exc()
                     
                     # 2. Send SMS to ADMIN
-                    if admin_phone:
+                    if admin_phones:
                         try:
                             from django.utils import timezone
                             sms_service = AfricasTalkingSMSService()
@@ -440,13 +440,7 @@ class StaffCreateOrderView(APIView):
                                 f"Manage: {order_url}"
                             )
                             
-                            result = sms_service.send_sms(admin_phone, admin_message)
-                            
-                            if result and result.get('status') == 'success':
-                                print(f"✓ Admin SMS sent to {admin_phone} for order {order.code}")
-                            else:
-                                error_msg = result.get('message', 'Unknown error') if result else 'No response'
-                                print(f"⚠ Failed to send admin SMS: {error_msg}")
+                            send_sms_to_admins(sms_service, admin_message)
                         
                         except Exception as sms_error:
                             print(f"⚠ Error sending admin SMS: {str(sms_error)}")
@@ -1692,10 +1686,10 @@ class OrderListCreateView(generics.ListCreateAPIView):
         # Send SMS to all three parties (admin, customer, and rider if assigned)
         try:
             from django.conf import settings
-            from services.sms_service import AfricasTalkingSMSService
+            from services.sms_service import AfricasTalkingSMSService, send_sms_to_admins
             from users.models import Location
             
-            admin_phone = settings.ADMIN_PHONE_NUMBER
+            admin_phones = settings.ADMIN_PHONE_NUMBERS
             
             # Format services list
             services = ', '.join([s.name for s in order.services.all()]) if order.services.exists() else 'N/A'
@@ -1748,7 +1742,7 @@ class OrderListCreateView(generics.ListCreateAPIView):
                     traceback.print_exc()
             
             # 2. Send SMS to ADMIN
-            if admin_phone:
+            if admin_phones:
                 try:
                     from django.utils import timezone
                     sms_service = AfricasTalkingSMSService()
@@ -1780,13 +1774,7 @@ class OrderListCreateView(generics.ListCreateAPIView):
                         f"Manage: {admin_url}"
                     )
                     
-                    result = sms_service.send_sms(admin_phone, admin_message)
-                    
-                    if result and result.get('status') == 'success':
-                        print(f"✓ Admin SMS sent to {admin_phone} for order {order.code}")
-                    else:
-                        error_msg = result.get('message', 'Unknown error') if result else 'No response'
-                        print(f"⚠ Failed to send admin SMS: {error_msg}")
+                    send_sms_to_admins(sms_service, admin_message)
                 
                 except Exception as sms_error:
                     print(f"⚠ Error sending admin SMS: {str(sms_error)}")
@@ -2086,11 +2074,11 @@ class RequestDeliveryView(APIView):
             # Send SMS to admin about delivery request
             try:
                 from django.conf import settings
-                from services.sms_service import AfricasTalkingSMSService
+                from services.sms_service import AfricasTalkingSMSService, send_sms_to_admins
                 
-                admin_phone = settings.ADMIN_PHONE_NUMBER
+                admin_phones = settings.ADMIN_PHONE_NUMBERS
                 
-                if admin_phone:
+                if admin_phones:
                     sms_service = AfricasTalkingSMSService()
                     
                     services = ', '.join([s.name for s in order.services.all()]) if order.services.exists() else 'N/A'
@@ -2110,13 +2098,7 @@ class RequestDeliveryView(APIView):
                         f"Status: Ready for pickup/delivery"
                     )
                     
-                    admin_sms_result = sms_service.send_sms(admin_phone, admin_message)
-                    
-                    if admin_sms_result and admin_sms_result.get('status') == 'success':
-                        print(f"✓ Delivery request SMS sent to admin ({admin_phone}) for order {order.code}")
-                    else:
-                        error_msg = admin_sms_result.get('message', 'Unknown error') if admin_sms_result else 'No response'
-                        print(f"⚠ Failed to send admin SMS: {error_msg}")
+                    send_sms_to_admins(sms_service, admin_message)
                 else:
                     print(f"⚠ Admin phone number not configured")
             

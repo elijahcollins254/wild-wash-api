@@ -1,10 +1,11 @@
 import asyncio
 from types import SimpleNamespace
 from uuid import uuid4
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
@@ -67,14 +68,21 @@ class SupportChatApiTests(TestCase):
     @override_settings(
         AFRICAS_TALKING_API_KEY='test-api-key',
         ADMIN_PHONE_NUMBER='+254700000000',
+        ADMIN_PHONE_NUMBERS=('+254700000000', '0718693484'),
     )
     def test_customer_message_sends_admin_sms(self):
         self.client.force_authenticate(user=self.customer)
         send_sms = Mock(return_value={'status': 'success'})
+
+        def send_sms_to_admins(sms_service, message):
+            for phone_number in settings.ADMIN_PHONE_NUMBERS:
+                sms_service.send_sms(phone_number, message)
+
         sms_service_stub = SimpleNamespace(
             AfricasTalkingSMSService=Mock(
                 return_value=SimpleNamespace(send_sms=send_sms),
             ),
+            send_sms_to_admins=send_sms_to_admins,
         )
 
         with patch.dict('sys.modules', {'services.sms_service': sms_service_stub}):
@@ -84,23 +92,33 @@ class SupportChatApiTests(TestCase):
             )
 
         self.assertEqual(response.status_code, 201)
-        send_sms.assert_called_once_with(
-            '+254700000000',
+        message = (
             f'New Wild Wash support message from {self.customer.get_username()}: '
-            'I need help with my order',
+            'I need help with my order'
         )
+        self.assertEqual(send_sms.call_args_list, [
+            call('+254700000000', message),
+            call('0718693484', message),
+        ])
 
     @override_settings(
         AFRICAS_TALKING_API_KEY='test-api-key',
         ADMIN_PHONE_NUMBER='+254700000000',
+        ADMIN_PHONE_NUMBERS=('+254700000000', '0718693484'),
     )
     def test_chat_message_is_saved_when_admin_sms_fails(self):
         self.client.force_authenticate(user=self.customer)
         send_sms = Mock(return_value={'status': 'error', 'message': 'Delivery failed'})
+
+        def send_sms_to_admins(sms_service, message):
+            for phone_number in settings.ADMIN_PHONE_NUMBERS:
+                sms_service.send_sms(phone_number, message)
+
         sms_service_stub = SimpleNamespace(
             AfricasTalkingSMSService=Mock(
                 return_value=SimpleNamespace(send_sms=send_sms),
             ),
+            send_sms_to_admins=send_sms_to_admins,
         )
 
         with patch.dict('sys.modules', {'services.sms_service': sms_service_stub}):

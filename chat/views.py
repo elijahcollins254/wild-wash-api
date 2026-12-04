@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 
 def notify_admin_of_support_message(message):
-    if not settings.AFRICAS_TALKING_API_KEY or not settings.ADMIN_PHONE_NUMBER:
+    if not settings.AFRICAS_TALKING_API_KEY or not settings.ADMIN_PHONE_NUMBERS:
         logger.warning(
             'Support SMS notification not sent: Africa\'s Talking credentials '
             'or admin phone number are not configured.'
@@ -31,23 +31,16 @@ def notify_admin_of_support_message(message):
         return
 
     try:
-        from services.sms_service import AfricasTalkingSMSService
+        from services.sms_service import AfricasTalkingSMSService, send_sms_to_admins
 
         customer_name = message.sender.get_username() if message.sender else 'Customer'
         body = message.body.replace('\n', ' ').strip()
         if len(body) > 120:
             body = f'{body[:117]}...'
-        result = AfricasTalkingSMSService().send_sms(
-            settings.ADMIN_PHONE_NUMBER,
+        send_sms_to_admins(
+            AfricasTalkingSMSService(),
             f'New Wild Wash support message from {customer_name}: {body}',
         )
-        if not result or result.get('status') != 'success':
-            logger.error(
-                'Support SMS notification failed for message %s: %s',
-                message.pk,
-                result.get('message', 'No response from SMS service')
-                if result else 'No response from SMS service',
-            )
     except Exception:
         logger.exception(
             'Unable to send support SMS notification for message %s.',
