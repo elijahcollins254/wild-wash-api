@@ -72,4 +72,6 @@ Apply the database migration after deploying the code:
 python manage.py migrate
 ```
 
-The upload endpoint validates both images as JPEG, PNG, or WebP, with a 5 MB maximum per image. Keep the bucket private; KYC images are sensitive personal information and should only be opened by authorized reviewers.
+The upload endpoint validates both images as JPEG, PNG, or WebP, with a 5 MB maximum per image. The partner registration page optimizes selected photos in the browser to JPEG files of up to 400 KB each before sending the multipart request, reducing the chance of reverse-proxy request-size errors. The source photo can be up to 20 MB in the browser, subject to the 25-megapixel image limit.
+
+Keep the bucket private; KYC images are sensitive personal information and should only be opened by authorized reviewers.

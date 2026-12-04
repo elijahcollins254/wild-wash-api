@@ -271,9 +271,10 @@ class ScheduleEntryApiTests(APITestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(send_schedule_sms.call_args.args[0], '+254712345678')
         sent_message = send_schedule_sms.call_args.args[1]
-        self.assertTrue(sent_message.startswith('Share your address: '))
-        self.assertNotIn('Share your pickup/delivery location:', sent_message)
-        self.assertNotIn('Reminder:', sent_message)
+        self.assertTrue(sent_message.startswith('Reminder: You have Laundry pickup booked'))
+        self.assertIn('Tuesday, 1 December 2026 at 9:30 AM', sent_message)
+        self.assertIn('Please enter your address', sent_message)
+        self.assertIn('efficiently and on time', sent_message)
         self.assertIn('https://wildwash.example/schedule/location/', sent_message)
         self.assertNotIn('location_request_token_hash', response.data)
         entry.refresh_from_db()
@@ -466,8 +467,12 @@ class ScheduleEntryApiTests(APITestCase):
 
         send_schedule_sms.assert_called_once()
         self.assertEqual(send_schedule_sms.call_args.args[0], '+254712345678')
-        self.assertIn('Our driver is on the way.', send_schedule_sms.call_args.args[1])
-        self.assertIn('/schedule/location/', send_schedule_sms.call_args.args[1])
+        sent_message = send_schedule_sms.call_args.args[1]
+        self.assertIn('Reminder: You have Laundry pickup booked', sent_message)
+        self.assertIn('Additional message: Our driver is on the way.', sent_message)
+        self.assertIn('Please enter your address', sent_message)
+        self.assertIn('efficiently and on time', sent_message)
+        self.assertIn('/schedule/location/', sent_message)
         entry.refresh_from_db()
         self.assertIsNotNone(entry.automatic_reminder_sent_at)
         self.assertEqual(entry.automatic_reminder_last_error, '')

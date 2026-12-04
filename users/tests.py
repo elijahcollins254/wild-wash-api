@@ -436,6 +436,21 @@ class PartnerApplicationApiTests(APITestCase):
 		self.assertEqual(invalid_back.status_code, status.HTTP_400_BAD_REQUEST)
 		self.assertFalse(PartnerApplication.objects.exists())
 
+	def test_non_laundry_partner_can_apply_without_washing_machines(self):
+		response = self.submit_application({
+			"business_type": "Moving and relocation",
+			"machine_count": 0,
+		})
+
+		self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+		self.assertEqual(response.data["machine_count"], 0)
+
+	def test_laundry_partner_must_have_a_washing_machine(self):
+		response = self.submit_application({"machine_count": 0})
+
+		self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+		self.assertIn("machine_count", response.data)
+
 	def test_deleting_kyc_submission_removes_both_private_files_after_commit(self):
 		response = self.submit_application()
 		submission = KycSubmission.objects.get(partner_application_id=response.data['id'])

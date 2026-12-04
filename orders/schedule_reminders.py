@@ -46,7 +46,14 @@ def issue_location_request_link(entry):
 
 def send_schedule_sms_with_location_link(entry):
     link = issue_location_request_link(entry)
-    sms_body = f'Share your address: {link}'
+    reminder_message = schedule_reminder_default_message(entry)
+    if entry.reminder_message.strip():
+        reminder_message = f'{reminder_message} Additional message: {entry.reminder_message.strip()}'
+    address_request = (
+        'Please enter your address using this link so we can execute your order '
+        f'efficiently and on time: {link}'
+    )
+    sms_body = f'{reminder_message} {address_request}'
     try:
         result = send_schedule_sms(entry.phone, sms_body)
     except Exception:

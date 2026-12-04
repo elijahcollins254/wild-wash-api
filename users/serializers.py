@@ -221,6 +221,13 @@ class PartnerApplicationSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({
                 "id_front_image": "Upload both the front and back of your ID."
             })
+        if (
+            attrs.get("business_type") in {"Laundry shop", "Home-based laundry"}
+            and attrs.get("machine_count", 0) < 1
+        ):
+            raise serializers.ValidationError({
+                "machine_count": "At least one washing machine is required for a laundry business."
+            })
         return attrs
 
     def validate_id_front_image(self, value):
@@ -248,11 +255,6 @@ class PartnerApplicationSerializer(serializers.ModelSerializer):
 
     def validate_phone(self, value):
         return _validate_unique_phone(value, self.context["request"].user)
-
-    def validate_machine_count(self, value):
-        if value < 1:
-            raise serializers.ValidationError("At least one washing machine is required.")
-        return value
 
     def validate_pickup_latitude(self, value):
         if value is not None and not -90 <= value <= 90:
