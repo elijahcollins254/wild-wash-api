@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -127,6 +128,13 @@ class LaundryOrderEndpointTests(DjangoTestCase):
 		self.assertEqual(response.data['count'], 1)
 		self.assertEqual(response.data['results'][0]['code'], self.assigned_order.code)
 
+	def test_staff_cannot_open_an_order_from_another_location(self):
+		response = self.manager_client.get(
+			f'/orders/laundry/{self.other_order.code}/'
+		)
+
+		self.assertEqual(response.status_code, 404)
+
 	def test_rider_only_sees_assigned_orders_and_required_fields(self):
 		response = self.rider_client.get('/orders/laundry/')
 
@@ -155,6 +163,85 @@ class LaundryOrderEndpointTests(DjangoTestCase):
 
 		self.assertEqual(create_response.status_code, 403)
 		self.assertEqual(update_response.status_code, 403)
+
+	def test_rider_cannot_send_customer_sms(self):
+		response = self.rider_client.post(
+			f'/orders/laundry/{self.assigned_order.code}/send-link/',
+			{'type': 'payment'},
+			format='json',
+		)
+
+		self.assertEqual(response.status_code, 403)
+
+	def test_staff_can_send_payment_link_sms_and_audit_it(self):
+		send_sms = Mock(return_value={'status': 'success', 'message': 'sent'})
+		sms_service_stub = SimpleNamespace(
+			AfricasTalkingSMSService=Mock(
+				return_value=SimpleNamespace(send_sms=send_sms)
+			)
+		)
+		with patch.dict('sys.modules', {'services.sms_service': sms_service_stub}):
+			response = self.manager_client.post(
+				f'/orders/laundry/{self.assigned_order.code}/send-link/',
+				{'type': 'payment'},
+				format='json',
+			)
+
+		self.assertEqual(response.status_code, 200, response.data)
+		send_sms.assert_called_once()
+		self.assertIn(
+			f'/orders/{self.assigned_order.code}',
+			send_sms.call_args.args[1],
+		)
+		self.assertTrue(
+			self.assigned_order.events.filter(
+				event_type='laundry_link_sms_sent',
+				data__type='payment',
+			).exists()
+		)
+
+	def test_staff_can_update_order_details_and_status(self):
+		response = self.manager_client.patch(
+			f'/orders/laundry/{self.assigned_order.code}/',
+			{
+				'description': 'Keep whites separate',
+				'status': 'in_progress',
+			},
+			format='json',
+		)
+
+		self.assertEqual(response.status_code, 200, response.data)
+		self.assigned_order.refresh_from_db()
+		self.assertEqual(self.assigned_order.description, 'Keep whites separate')
+		self.assertEqual(self.assigned_order.status, 'in_progress')
+		event = self.assigned_order.events.get(event_type='laundry_order_updated')
+		self.assertIn('description', event.data['fields'])
+
+	def test_staff_can_record_partial_cash_and_overpayment_is_rejected(self):
+		self.assigned_order.price = Decimal('500.00')
+		self.assigned_order.save(update_fields=['price'])
+
+		with patch('notifications.push.queue_notification_push'):
+			response = self.manager_client.post(
+				f'/orders/laundry/{self.assigned_order.code}/cash-payment/',
+				{'amount': '200.00'},
+				format='json',
+			)
+			overpayment_response = self.manager_client.post(
+				f'/orders/laundry/{self.assigned_order.code}/cash-payment/',
+				{'amount': '300.01'},
+				format='json',
+			)
+
+		self.assertEqual(response.status_code, 201, response.data)
+		self.assertEqual(overpayment_response.status_code, 400)
+		payment = Payment.objects.get(order=self.assigned_order, provider='cash')
+		self.assertEqual(payment.amount, Decimal('200.00'))
+		self.assertEqual(payment.status, Payment.STATUS_SUCCESS)
+		self.assertEqual(
+			response.data['order']['payment_summary']['remaining_amount'],
+			300.0,
+		)
 
 	def test_staff_can_create_manual_order_for_own_location(self):
 		with patch('django.db.transaction.on_commit'):

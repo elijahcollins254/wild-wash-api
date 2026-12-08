@@ -1,11 +1,14 @@
 # orders/views.py
 from django.db import models
+from django.db import transaction
 from django.db.models import Prefetch
 from django.conf import settings
 from django.http import StreamingHttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils.dateparse import parse_date
 from django.utils import timezone
+from decimal import Decimal
+from uuid import uuid4
 from rest_framework import generics, permissions, status
 from rest_framework.authentication import SessionAuthentication, TokenAuthentication
 from rest_framework.exceptions import ValidationError
@@ -15,6 +18,7 @@ from .models import Order, OrderEvent, OrderReview, ScheduleEntry, ScheduleEntry
 from .serializers import (
     OrderListSerializer,
     OrderCreateSerializer,
+    LaundryCashPaymentSerializer,
     LaundryOrderUpdateSerializer,
     LaundryRiderOrderSerializer,
     OrderReviewSerializer,
@@ -263,9 +267,11 @@ def is_laundry_manager(user):
             user.is_superuser
             or user.has_any_role(LAUNDRY_MANAGER_ROLES)
             or (
-                user.is_staff
-                and not user.has_role('rider')
-                and user.staff_type in {'general', 'washer', 'folder', 'fumigator'}
+                not user.has_role('rider')
+                and (
+                    user.staff_type in {'washer', 'folder', 'fumigator'}
+                    or (user.is_staff and user.staff_type == 'general')
+                )
             )
         )
     )
@@ -492,6 +498,70 @@ class LaundryOrderSendLinkView(APIView):
             data={'type': link_type, 'link': link},
         )
         return Response({'detail': 'SMS sent successfully.', 'link': link})
+
+
+class LaundryOrderCashPaymentView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, code):
+        if not is_laundry_manager(request.user):
+            return Response(
+                {'detail': 'Only laundry staff can record cash payments.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        payment_serializer = LaundryCashPaymentSerializer(data=request.data)
+        payment_serializer.is_valid(raise_exception=True)
+        amount = payment_serializer.validated_data['amount']
+
+        with transaction.atomic():
+            order = get_object_or_404(
+                laundry_manager_orders(request.user).select_for_update(),
+                code=code,
+            )
+            payable_amount = Decimal(str(order.get_payment_summary()['payable_amount']))
+            if amount > payable_amount:
+                return Response(
+                    {'amount': [f'Amount cannot exceed the remaining payable balance of KES {payable_amount:.2f}.']},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            phone = order.customer_phone or (order.user.phone if order.user else None)
+            if not phone or not phone.strip():
+                return Response(
+                    {'detail': 'Add a customer phone number before recording payment.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            from payments.models import Payment
+
+            now = timezone.now()
+            payment = Payment.objects.create(
+                user=order.user,
+                order=order,
+                provider='cash',
+                provider_reference=f'CASH-{uuid4().hex}',
+                amount=amount,
+                phone_number=phone,
+                status=Payment.STATUS_SUCCESS,
+                initiated_at=now,
+                completed_at=now,
+                notes=payment_serializer.validated_data['notes'],
+            )
+            order.payment_method = 'cash'
+            order.save(update_fields=['payment_method', 'updated_at'])
+            OrderEvent.objects.create(
+                order=order,
+                actor=request.user,
+                event_type='laundry_cash_payment_recorded',
+                data={'payment_id': payment.pk, 'amount': str(amount)},
+            )
+
+        return Response({
+            'detail': 'Cash payment recorded.',
+            'payment_id': payment.pk,
+            'order': OrderListSerializer(order, context={'request': request}).data,
+        }, status=status.HTTP_201_CREATED)
 
 
 class OrderEventsView(APIView):

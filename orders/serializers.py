@@ -902,3 +902,12 @@ class LaundryOrderUpdateSerializer(serializers.ModelSerializer):
         if not self.instance.can_transition_to(value):
             raise serializers.ValidationError('Choose a valid order status.')
         return value
+
+
+class LaundryCashPaymentSerializer(serializers.Serializer):
+    amount = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        min_value=Decimal('0.01'),
+    )
+    notes = serializers.CharField(max_length=1000, allow_blank=True, required=False, default='')
