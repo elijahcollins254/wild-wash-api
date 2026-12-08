@@ -73,6 +73,110 @@ class StaffOrderListTest(TestCase):
 		self.assertEqual(response.data['results'][0]['id'], local_order.id)
 
 
+class LaundryOrderEndpointTests(DjangoTestCase):
+	def setUp(self):
+		suffix = uuid4().hex
+		self.location = Location.objects.create(name=f'Laundry endpoint {suffix}')
+		self.other_location = Location.objects.create(name=f'Other laundry {suffix}')
+		with patch('django.db.transaction.on_commit'):
+			self.manager = User.objects.create_user(
+				username=f'laundry_manager_{suffix}',
+				password='testpass123',
+				role='washer',
+				service_location=self.location,
+			)
+			self.rider = User.objects.create_user(
+				username=f'laundry_rider_{suffix}',
+				password='testpass123',
+				role='rider',
+				service_location=self.location,
+			)
+			self.customer = User.objects.create_user(
+				username=f'laundry_customer_{suffix}',
+				password='testpass123',
+				phone='+254700000000',
+			)
+		self.assigned_order = Order.objects.create(
+			code=f'WW-LA-{suffix[:16]}',
+			user=self.customer,
+			customer_name='Laundry Customer',
+			customer_phone='+254700000000',
+			service_location=self.location,
+			pickup_address='Customer pickup',
+			dropoff_address='Customer delivery',
+		)
+		self.assigned_order.pickup_rider = self.rider
+		self.assigned_order.save(update_fields=['pickup_rider'])
+		self.other_order = Order.objects.create(
+			code=f'WW-LB-{suffix[:16]}',
+			user=self.customer,
+			service_location=self.other_location,
+			pickup_address='Other pickup',
+			dropoff_address='Other delivery',
+			price=250,
+		)
+		self.manager_client = APIClient()
+		self.manager_client.force_authenticate(user=self.manager)
+		self.rider_client = APIClient()
+		self.rider_client.force_authenticate(user=self.rider)
+
+	def test_staff_only_sees_orders_at_assigned_location(self):
+		response = self.manager_client.get('/orders/laundry/')
+
+		self.assertEqual(response.status_code, 200)
+		self.assertEqual(response.data['count'], 1)
+		self.assertEqual(response.data['results'][0]['code'], self.assigned_order.code)
+
+	def test_rider_only_sees_assigned_orders_and_required_fields(self):
+		response = self.rider_client.get('/orders/laundry/')
+
+		self.assertEqual(response.status_code, 200)
+		self.assertEqual(response.data['count'], 1)
+		order_data = response.data['results'][0]
+		self.assertEqual(order_data['code'], self.assigned_order.code)
+		self.assertEqual(order_data['customer_phone'], '+254700000000')
+		self.assertEqual(order_data['pickup_address'], 'Customer pickup')
+		self.assertNotIn('price', order_data)
+		self.assertNotIn('payment_summary', order_data)
+
+	def test_rider_cannot_create_or_update_orders(self):
+		create_response = self.rider_client.post('/orders/laundry/', {
+			'customer_name': 'New Customer',
+			'customer_phone': '+254711111111',
+			'pickup_address': 'Pickup',
+			'dropoff_address': 'Delivery',
+			'items': 1,
+		}, format='json')
+		update_response = self.rider_client.patch(
+			f'/orders/laundry/{self.assigned_order.code}/',
+			{'description': 'Changed by rider'},
+			format='json',
+		)
+
+		self.assertEqual(create_response.status_code, 403)
+		self.assertEqual(update_response.status_code, 403)
+
+	def test_staff_can_create_manual_order_for_own_location(self):
+		with patch('django.db.transaction.on_commit'):
+			response = self.manager_client.post('/orders/laundry/', {
+				'customer_name': 'Walk-in Customer',
+				'customer_phone': '+254722222222',
+				'pickup_address': 'Front desk',
+				'dropoff_address': 'Customer home',
+				'items': 3,
+				'description': 'Keep whites separate',
+			}, format='json')
+
+		self.assertEqual(response.status_code, 201, response.data)
+		created_order = Order.objects.get(code=response.data['code'])
+		self.assertEqual(created_order.service_location, self.location)
+		self.assertEqual(created_order.created_by, self.manager)
+		self.assertEqual(created_order.status, 'pending_assignment')
+		self.assertTrue(
+			created_order.events.filter(event_type='laundry_order_created').exists()
+		)
+
+
 class StaffOrderDateFilterTest(DjangoTestCase):
 	def setUp(self):
 		suffix = uuid4().hex

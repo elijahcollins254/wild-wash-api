@@ -11,10 +11,12 @@ from rest_framework.authentication import SessionAuthentication, TokenAuthentica
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from .models import Order, OrderReview, ScheduleEntry, ScheduleEntryRating
+from .models import Order, OrderEvent, OrderReview, ScheduleEntry, ScheduleEntryRating
 from .serializers import (
     OrderListSerializer,
     OrderCreateSerializer,
+    LaundryOrderUpdateSerializer,
+    LaundryRiderOrderSerializer,
     OrderReviewSerializer,
     ScheduleEntrySerializer,
     ScheduleEntryRatingSerializer,
@@ -249,6 +251,247 @@ def partner_order_address(order):
     if dropoff.casefold() == f'{collection_prefix}{pickup}'.casefold():
         return pickup
     return f'{pickup} / {dropoff}'
+
+
+LAUNDRY_MANAGER_ROLES = {'admin', 'staff', 'washer', 'folder', 'fumigator'}
+
+
+def is_laundry_manager(user):
+    return bool(
+        user.is_authenticated
+        and (
+            user.is_superuser
+            or user.has_any_role(LAUNDRY_MANAGER_ROLES)
+            or (
+                user.is_staff
+                and not user.has_role('rider')
+                and user.staff_type in {'general', 'washer', 'folder', 'fumigator'}
+            )
+        )
+    )
+
+
+def laundry_manager_orders(user):
+    queryset = Order.objects.select_related(
+        'user', 'service', 'service_location', 'rider',
+        'pickup_rider', 'delivery_rider', 'created_by',
+    ).prefetch_related('services', 'order_items__service')
+    if user.is_superuser:
+        return queryset.order_by('-created_at')
+    if not user.service_location_id:
+        return queryset.none()
+    return queryset.filter(service_location_id=user.service_location_id).order_by('-created_at')
+
+
+def laundry_rider_orders(user):
+    return Order.objects.filter(
+        models.Q(pickup_rider=user)
+        | models.Q(delivery_rider=user)
+        | models.Q(rider=user)
+    ).select_related('user', 'service').order_by('-created_at')
+
+
+def laundry_order_for_manager(user, code):
+    return get_object_or_404(laundry_manager_orders(user), code=code)
+
+
+class LaundryOrderListCreateView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        if is_laundry_manager(request.user):
+            queryset = laundry_manager_orders(request.user)
+            serializer_class = OrderListSerializer
+        elif request.user.has_role('rider'):
+            queryset = laundry_rider_orders(request.user)
+            serializer_class = LaundryRiderOrderSerializer
+        else:
+            return Response(
+                {'detail': 'Laundry staff or rider access is required.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        from rest_framework.pagination import PageNumberPagination
+
+        paginator = PageNumberPagination()
+        paginator.page_size = 50
+        paginator.page_size_query_param = 'page_size'
+        paginator.max_page_size = 100
+        page = paginator.paginate_queryset(queryset, request, view=self)
+        serializer = serializer_class(
+            page,
+            many=True,
+            context={'request': request},
+        )
+        return paginator.get_paginated_response(serializer.data)
+
+    def post(self, request):
+        if not is_laundry_manager(request.user):
+            return Response(
+                {'detail': 'Only laundry staff can create orders.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        payload = request.data.copy()
+        payload['order_type'] = 'manual'
+        if request.user.is_superuser:
+            if not payload.get('service_location'):
+                return Response(
+                    {'service_location': ['Choose a laundry location.']},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        elif request.user.service_location_id:
+            payload['service_location'] = request.user.service_location_id
+        else:
+            return Response(
+                {'detail': 'Assign this staff account to a laundry location first.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        serializer = OrderCreateSerializer(
+            data=payload,
+            context={'request': request},
+        )
+        serializer.is_valid(raise_exception=True)
+        order = serializer.save()
+        OrderEvent.objects.create(
+            order=order,
+            actor=request.user,
+            event_type='laundry_order_created',
+            data={'order_type': 'manual'},
+        )
+        return Response(
+            OrderListSerializer(order, context={'request': request}).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class LaundryOrderDetailView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, code):
+        if is_laundry_manager(request.user):
+            order = laundry_order_for_manager(request.user, code)
+            serializer = OrderListSerializer(order, context={'request': request})
+        elif request.user.has_role('rider'):
+            order = get_object_or_404(laundry_rider_orders(request.user), code=code)
+            serializer = LaundryRiderOrderSerializer(order)
+        else:
+            return Response(
+                {'detail': 'Laundry staff or rider access is required.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        return Response(serializer.data)
+
+    def patch(self, request, code):
+        if not is_laundry_manager(request.user):
+            return Response(
+                {'detail': 'Only laundry staff can update orders.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        order = laundry_order_for_manager(request.user, code)
+        serializer = LaundryOrderUpdateSerializer(
+            order,
+            data=request.data,
+            partial=True,
+        )
+        serializer.is_valid(raise_exception=True)
+        updated_fields = list(serializer.validated_data)
+        order = serializer.save()
+        OrderEvent.objects.create(
+            order=order,
+            actor=request.user,
+            event_type='laundry_order_updated',
+            data={'fields': updated_fields},
+        )
+        return Response(OrderListSerializer(order, context={'request': request}).data)
+
+
+class LaundryOrderSendLinkView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, code):
+        if not is_laundry_manager(request.user):
+            return Response(
+                {'detail': 'Only laundry staff can send customer links.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        order = laundry_order_for_manager(request.user, code)
+        link_type = request.data.get('type')
+        if link_type not in {'payment', 'rating'}:
+            return Response(
+                {'type': ['Choose either payment or rating.']},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if link_type == 'payment' and order.is_paid():
+            return Response(
+                {'detail': 'This order is already paid.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if link_type == 'rating' and order.status != 'delivered':
+            return Response(
+                {'detail': 'A rating request can only be sent after delivery.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        phone = (
+            order.customer_phone
+            or (order.user.phone if order.user else None)
+        )
+        if not phone or not phone.strip():
+            return Response(
+                {'detail': 'Add a customer phone number before sending a link.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        link = partner_order_url(
+            order.code,
+            '/rating' if link_type == 'rating' else '',
+        )
+        message = (
+            f"Wildwash: Rate your laundry order {order.code}: {link}"
+            if link_type == 'rating'
+            else f"Wildwash: View your order {order.code} and complete payment here: {link}"
+        )
+        try:
+            from services.sms_service import AfricasTalkingSMSService
+
+            result = AfricasTalkingSMSService().send_sms(phone, message)
+        except Exception:
+            logger.exception(
+                'Could not send %s link SMS for order %s.',
+                link_type,
+                order.code,
+            )
+            result = None
+
+        if not result or result.get('status') != 'success':
+            logger.error(
+                'Failed to send %s link SMS for order %s: %s',
+                link_type,
+                order.code,
+                result.get('message', 'No response from SMS service') if result else 'No response from SMS service',
+            )
+            OrderEvent.objects.create(
+                order=order,
+                actor=request.user,
+                event_type='laundry_link_sms_failed',
+                data={'type': link_type},
+            )
+            return Response(
+                {'detail': "Africa's Talking could not send the SMS. Please try again."},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+
+        OrderEvent.objects.create(
+            order=order,
+            actor=request.user,
+            event_type='laundry_link_sms_sent',
+            data={'type': link_type, 'link': link},
+        )
+        return Response({'detail': 'SMS sent successfully.', 'link': link})
 
 
 class OrderEventsView(APIView):

@@ -838,3 +838,67 @@ class OrderListSerializer(serializers.ModelSerializer):
             "folded_at",
             "fumigated_at",
         ]
+
+
+class LaundryRiderOrderSerializer(serializers.ModelSerializer):
+    """Expose only the customer and route details a rider needs to fulfil an order."""
+    service_name = serializers.CharField(source='service.name', read_only=True, allow_null=True)
+    customer_name = serializers.SerializerMethodField()
+    customer_phone = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Order
+        fields = [
+            'id',
+            'code',
+            'status',
+            'created_at',
+            'customer_name',
+            'customer_phone',
+            'service_name',
+            'pickup_address',
+            'dropoff_address',
+            'items',
+            'quantity',
+            'weight_kg',
+            'description',
+        ]
+
+    def get_customer_name(self, obj):
+        if obj.customer_name:
+            return obj.customer_name
+        if not obj.user:
+            return ''
+        return obj.user.get_full_name().strip() or obj.user.username
+
+    def get_customer_phone(self, obj):
+        if obj.customer_phone:
+            return obj.customer_phone
+        return obj.user.phone if obj.user else ''
+
+
+class LaundryOrderUpdateSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Order
+        fields = [
+            'customer_name',
+            'customer_phone',
+            'pickup_address',
+            'dropoff_address',
+            'items',
+            'description',
+            'price',
+            'actual_price',
+            'payment_method',
+            'status',
+        ]
+
+    def validate_items(self, value):
+        if value < 1:
+            raise serializers.ValidationError('Must be at least 1.')
+        return value
+
+    def validate_status(self, value):
+        if not self.instance.can_transition_to(value):
+            raise serializers.ValidationError('Choose a valid order status.')
+        return value
