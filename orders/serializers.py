@@ -508,9 +508,13 @@ class OrderListSerializer(serializers.ModelSerializer):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         # Cache services and rider data to avoid multiple DB hits
-        if isinstance(self.instance, list):
+        if isinstance(self.instance, (list, tuple)):
             self._services_cache = {}
             for order in self.instance:
+                self._services_cache[order.id] = list(order.services.all().values('id', 'name', 'price'))
+        elif hasattr(self.instance, 'all'):
+            self._services_cache = {}
+            for order in self.instance.all():
                 self._services_cache[order.id] = list(order.services.all().values('id', 'name', 'price'))
         elif self.instance:
             self._services_cache = {self.instance.id: list(self.instance.services.all().values('id', 'name', 'price'))}

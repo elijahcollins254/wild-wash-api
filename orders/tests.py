@@ -128,12 +128,61 @@ class LaundryOrderEndpointTests(DjangoTestCase):
 		self.assertEqual(response.data['count'], 1)
 		self.assertEqual(response.data['results'][0]['code'], self.assigned_order.code)
 
+	def test_open_orders_are_prioritized_by_age(self):
+		self.assigned_order.status = 'delivered'
+		self.assigned_order.save(update_fields=['status'])
+		newer_order = Order.objects.create(
+			code=f'WW-LC-{uuid4().hex[:16]}',
+			user=self.customer,
+			service_location=self.location,
+			pickup_address='Newer pickup',
+			dropoff_address='Newer delivery',
+		)
+		older_order = Order.objects.create(
+			code=f'WW-LD-{uuid4().hex[:16]}',
+			user=self.customer,
+			service_location=self.location,
+			pickup_address='Older pickup',
+			dropoff_address='Older delivery',
+		)
+		Order.objects.filter(pk=older_order.pk).update(
+			created_at=timezone.now() - timedelta(days=2)
+		)
+
+		response = self.manager_client.get('/orders/laundry/')
+
+		self.assertEqual(
+			[order['code'] for order in response.data['results']],
+			[older_order.code, newer_order.code, self.assigned_order.code],
+		)
+
 	def test_staff_cannot_open_an_order_from_another_location(self):
 		response = self.manager_client.get(
 			f'/orders/laundry/{self.other_order.code}/'
 		)
 
 		self.assertEqual(response.status_code, 404)
+
+	def test_system_analytics_are_admin_only_and_include_all_locations(self):
+		manager_response = self.manager_client.get('/orders/laundry/admin/')
+		self.assertEqual(manager_response.status_code, 403)
+
+		with patch('django.db.transaction.on_commit'):
+			admin = User.objects.create_user(
+				username=f'laundry_admin_{uuid4().hex}',
+				password='testpass123',
+				role='admin',
+				is_staff=True,
+			)
+		admin_client = APIClient()
+		admin_client.force_authenticate(user=admin)
+		response = admin_client.get('/orders/laundry/admin/')
+
+		self.assertEqual(response.status_code, 200, response.data)
+		self.assertEqual(response.data['summary']['total_orders'], 2)
+		self.assertEqual(len(response.data['location_counts']), 2)
+		self.assertEqual(len(response.data['daily_orders']), 14)
+		self.assertIn('calendar_days', response.data)
 
 	def test_rider_only_sees_assigned_orders_and_required_fields(self):
 		response = self.rider_client.get('/orders/laundry/')

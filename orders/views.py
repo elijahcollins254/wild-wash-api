@@ -8,6 +8,7 @@ from django.shortcuts import get_object_or_404
 from django.utils.dateparse import parse_date
 from django.utils import timezone
 from decimal import Decimal
+from datetime import datetime, timedelta
 from uuid import uuid4
 from rest_framework import generics, permissions, status
 from rest_framework.authentication import SessionAuthentication, TokenAuthentication
@@ -282,11 +283,19 @@ def laundry_manager_orders(user):
         'user', 'service', 'service_location', 'rider',
         'pickup_rider', 'delivery_rider', 'created_by',
     ).prefetch_related('services', 'order_items__service')
+    queryset = queryset.order_by(
+        models.Case(
+            models.When(status__in=['delivered', 'cancelled'], then=1),
+            default=0,
+            output_field=models.IntegerField(),
+        ),
+        'created_at',
+    )
     if user.is_superuser:
-        return queryset.order_by('-created_at')
+        return queryset
     if not user.service_location_id:
         return queryset.none()
-    return queryset.filter(service_location_id=user.service_location_id).order_by('-created_at')
+    return queryset.filter(service_location_id=user.service_location_id)
 
 
 def laundry_rider_orders(user):
@@ -294,11 +303,150 @@ def laundry_rider_orders(user):
         models.Q(pickup_rider=user)
         | models.Q(delivery_rider=user)
         | models.Q(rider=user)
-    ).select_related('user', 'service').order_by('-created_at')
+    ).select_related('user', 'service').order_by(
+        models.Case(
+            models.When(status__in=['delivered', 'cancelled'], then=1),
+            default=0,
+            output_field=models.IntegerField(),
+        ),
+        'created_at',
+    )
 
 
 def laundry_order_for_manager(user, code):
     return get_object_or_404(laundry_manager_orders(user), code=code)
+
+
+class LaundryAdminAnalyticsView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        user = request.user
+        if not (user.is_superuser or user.has_role('admin')):
+            return Response(
+                {'detail': 'Administrator access is required.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        from django.db.models.functions import TruncDate
+        from payments.models import Payment
+
+        orders = Order.objects.all()
+        today = timezone.localdate()
+        active_statuses = ['delivered', 'cancelled']
+        summary = orders.aggregate(
+            total_orders=models.Count('id'),
+            active_orders=models.Count('id', filter=~models.Q(status__in=active_statuses)),
+            delivered_today=models.Count(
+                'id',
+                filter=models.Q(status='delivered', delivered_at__date=today),
+            ),
+            created_today=models.Count('id', filter=models.Q(created_at__date=today)),
+        )
+        payment_totals = Payment.objects.filter(
+            order__isnull=False,
+            status=Payment.STATUS_SUCCESS,
+        ).aggregate(
+            paid_revenue=models.Sum('amount'),
+            cash_revenue=models.Sum('amount', filter=models.Q(provider='cash')),
+        )
+        status_counts = list(
+            orders.values('status')
+            .annotate(count=models.Count('id'))
+            .order_by('status')
+        )
+        location_counts = list(
+            Location.objects.annotate(
+                total_orders=models.Count('orders', distinct=True),
+                active_orders=models.Count(
+                    'orders',
+                    filter=~models.Q(orders__status__in=active_statuses),
+                    distinct=True,
+                ),
+            )
+            .filter(total_orders__gt=0)
+            .order_by('-total_orders', 'name')
+            .values('id', 'name', 'region', 'total_orders', 'active_orders')
+        )
+        first_day = today - timedelta(days=13)
+        daily_counts = {
+            entry['day'].isoformat(): entry['count']
+            for entry in orders.filter(created_at__date__gte=first_day)
+            .annotate(day=TruncDate('created_at'))
+            .values('day')
+            .annotate(count=models.Count('id'))
+            .order_by('day')
+        }
+        daily_orders = [
+            {
+                'date': (first_day + timedelta(days=offset)).isoformat(),
+                'count': daily_counts.get(
+                    (first_day + timedelta(days=offset)).isoformat(),
+                    0,
+                ),
+            }
+            for offset in range(14)
+        ]
+        calendar_from = request.query_params.get('date_from')
+        calendar_to = request.query_params.get('date_to')
+        try:
+            calendar_start = (
+                datetime.strptime(calendar_from, '%Y-%m-%d').date()
+                if calendar_from else today.replace(day=1)
+            )
+            calendar_end = (
+                datetime.strptime(calendar_to, '%Y-%m-%d').date()
+                if calendar_to else today
+            )
+        except ValueError:
+            calendar_start = today.replace(day=1)
+            calendar_end = today
+        if calendar_end < calendar_start:
+            calendar_end = calendar_start
+
+        calendar_counts = {
+            entry['day'].isoformat(): entry['count']
+            for entry in orders.filter(
+                created_at__date__gte=calendar_start,
+                created_at__date__lte=calendar_end,
+            )
+            .annotate(day=TruncDate('created_at'))
+            .values('day')
+            .annotate(count=models.Count('id'))
+            .order_by('day')
+        }
+        calendar_days = []
+        calendar_offset = 0
+        while calendar_start + timedelta(days=calendar_offset) <= calendar_end:
+            day = calendar_start + timedelta(days=calendar_offset)
+            calendar_days.append({
+                'date': day.isoformat(),
+                'count': calendar_counts.get(day.isoformat(), 0),
+            })
+            calendar_offset += 1
+        recent_orders = orders.select_related(
+            'user', 'service', 'service_location', 'pickup_rider',
+            'delivery_rider', 'rider',
+        ).prefetch_related('services', 'order_items__service').order_by(
+            '-created_at'
+        )[:12]
+
+        return Response({
+            'summary': {
+                **summary,
+                'paid_revenue': float(payment_totals['paid_revenue'] or 0),
+                'cash_revenue': float(payment_totals['cash_revenue'] or 0),
+            },
+            'status_counts': status_counts,
+            'location_counts': location_counts,
+            'daily_orders': daily_orders,
+            'calendar_days': calendar_days,
+            'recent_orders': OrderListSerializer(
+                recent_orders,
+                many=True,
+                context={'request': request},
+            ).data,
+        })
 
 
 class LaundryOrderListCreateView(APIView):
