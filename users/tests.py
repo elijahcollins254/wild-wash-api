@@ -335,6 +335,33 @@ class UserProfilePatchTests(APITestCase):
 		self.assertEqual(user.role, 'customer')
 		self.assertEqual(user.staff_type, 'general')
 
+	def test_profile_patch_accepts_unchanged_access_fields(self):
+		user = User.objects.create_user(
+			username='profile_access_fields',
+			password='StrongPass123',
+			role='admin',
+		)
+		UserRoleGrant.objects.create(user=user, role='rider')
+		self.client.force_authenticate(user=user)
+
+		response = self.client.patch(
+			'/users/me/',
+			{
+				'first_name': 'Alex',
+				'role': user.role,
+				'roles': user.roles,
+				'staff_type': user.staff_type,
+				'is_staff': user.is_staff,
+				'is_superuser': user.is_superuser,
+			},
+			format='json',
+		)
+
+		self.assertEqual(response.status_code, status.HTTP_200_OK)
+		user.refresh_from_db()
+		self.assertEqual(user.first_name, 'Alex')
+		self.assertCountEqual(user.roles, ['admin', 'rider'])
+
 	def test_user_endpoint_does_not_allow_applicant_to_change_own_role(self):
 		user = User.objects.create_user(username='partner_user_update', password='StrongPass123')
 		self.client.force_authenticate(user=user)

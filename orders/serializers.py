@@ -1,16 +1,65 @@
 # orders/serializers.py
+from django.db.models import Q
 from rest_framework import serializers
 from django.contrib.auth import get_user_model
-from .models import Order, OrderItem, OrderReview, ScheduleEntry, ScheduleEntryRating
+from .models import Order, OrderItem, OrderReview, ScheduleEntry, ScheduleEntryRating, ScheduleTeam
 from services.models import Service
 from users.models import Location
 from decimal import Decimal
 
 User = get_user_model()
+SCHEDULE_STAFF_ROLES = ('admin', 'staff', 'washer', 'folder', 'fumigator', 'rider')
+
+
+def schedule_staff_queryset():
+    return User.objects.filter(is_active=True).filter(
+        Q(is_staff=True)
+        | Q(role__in=SCHEDULE_STAFF_ROLES)
+        | Q(role_grants__role__in=SCHEDULE_STAFF_ROLES)
+    ).exclude(is_superuser=True).distinct()
+
+
+class ScheduleStaffOptionSerializer(serializers.ModelSerializer):
+    name = serializers.SerializerMethodField()
+    roles = serializers.SerializerMethodField()
+
+    class Meta:
+        model = User
+        fields = ['id', 'name', 'roles', 'staff_type']
+
+    def get_name(self, obj):
+        return f'{obj.first_name} {obj.last_name}'.strip() or obj.username
+
+    def get_roles(self, obj):
+        return obj.roles
+
+
+class ScheduleTeamSerializer(serializers.ModelSerializer):
+    members = serializers.PrimaryKeyRelatedField(
+        queryset=schedule_staff_queryset(),
+        many=True,
+        required=False,
+    )
+    member_details = ScheduleStaffOptionSerializer(source='members', many=True, read_only=True)
+
+    class Meta:
+        model = ScheduleTeam
+        fields = ['id', 'name', 'members', 'member_details']
+        read_only_fields = ['id', 'member_details']
 
 
 class ScheduleEntrySerializer(serializers.ModelSerializer):
     customer_rating = serializers.SerializerMethodField()
+    assigned_staff = serializers.PrimaryKeyRelatedField(
+        queryset=schedule_staff_queryset(),
+        many=True,
+        required=False,
+    )
+    assigned_teams = serializers.PrimaryKeyRelatedField(
+        queryset=ScheduleTeam.objects.all(),
+        many=True,
+        required=False,
+    )
 
     class Meta:
         model = ScheduleEntry
@@ -36,6 +85,8 @@ class ScheduleEntrySerializer(serializers.ModelSerializer):
             'rating_request_sent_at',
             'rating_request_last_error',
             'customer_rating',
+            'assigned_staff',
+            'assigned_teams',
             'created_by',
             'created_at',
             'updated_at',
@@ -115,6 +166,26 @@ class ScheduleEntrySerializer(serializers.ModelSerializer):
             instance.location_request_token_hash = ''
             instance.location_request_expires_at = None
         return super().update(instance, validated_data)
+
+
+class StaffScheduleEntrySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ScheduleEntry
+        fields = [
+            'id',
+            'title',
+            'customer',
+            'phone',
+            'location',
+            'location_latitude',
+            'location_longitude',
+            'location_confirmed_at',
+            'reference',
+            'date',
+            'time',
+            'completed',
+        ]
+        read_only_fields = fields
 
 
 class ScheduleLocationConfirmationSerializer(serializers.Serializer):

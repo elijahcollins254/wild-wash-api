@@ -9,7 +9,7 @@ from django.utils import timezone
 from django.test import override_settings
 from rest_framework.test import APITestCase
 
-from .models import ScheduleEntry, ScheduleEntryRating
+from .models import ScheduleEntry, ScheduleEntryRating, ScheduleTeam
 from .schedule_reminders import (
     issue_location_request_link,
     process_due_schedule_reminders,
@@ -233,7 +233,12 @@ class ScheduleEntryApiTests(APITestCase):
         self.assertIn('phone', response.data)
 
     def test_non_admin_staff_and_customers_cannot_access_schedule(self):
-        for user in (self.staff, self.customer, None):
+        self.client.force_authenticate(user=self.staff)
+        staff_response = self.client.get(self.list_url)
+        self.assertEqual(staff_response.status_code, 200)
+        self.assertEqual(staff_response.data, [])
+
+        for user in (self.customer, None):
             with self.subTest(user=user):
                 self.client.force_authenticate(user=user)
                 response = self.client.get(self.list_url)
@@ -248,6 +253,102 @@ class ScheduleEntryApiTests(APITestCase):
         self.client.force_authenticate(user=superuser)
         response = self.client.get(self.list_url)
         self.assertEqual(response.status_code, 200)
+
+    def test_staff_only_sees_assigned_schedule_entries_and_limited_fields(self):
+        team = ScheduleTeam.objects.create(name=f'Route team {uuid4().hex[:8]}')
+        team.members.add(self.staff)
+        team_entry = ScheduleEntry.objects.create(
+            title='Team delivery',
+            customer='Customer One',
+            phone='+254712345678',
+            location='Juja',
+            date='2026-12-01',
+            time='09:30',
+            reminder_message='Private reminder details',
+            created_by=self.admin,
+        )
+        team_entry.assigned_teams.add(team)
+        direct_entry = ScheduleEntry.objects.create(
+            title='Direct pickup',
+            customer='Customer Two',
+            location='Thika',
+            date='2026-12-01',
+            time='11:00',
+        )
+        direct_entry.assigned_staff.add(self.staff)
+        unassigned_entry = ScheduleEntry.objects.create(
+            title='Another team order',
+            date='2026-12-01',
+            time='12:00',
+        )
+
+        self.client.force_authenticate(user=self.staff)
+        response = self.client.get(self.list_url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([entry['id'] for entry in response.data], [team_entry.id, direct_entry.id])
+        self.assertNotIn('reminder_message', response.data[0])
+        self.assertNotIn('customer_rating', response.data[0])
+        self.assertNotIn('automatic_reminder_enabled', response.data[0])
+        self.assertEqual(
+            self.client.get(f'{self.list_url}{team_entry.id}/').status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.get(f'{self.list_url}{unassigned_entry.id}/').status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.patch(f'{self.list_url}{team_entry.id}/', {'completed': True}).status_code,
+            403,
+        )
+
+    def test_admin_can_assign_staff_and_teams_and_manage_teams(self):
+        with patch('users.signals.transaction.on_commit'):
+            staff_role_user = User.objects.create_user(
+                username=f'schedule_washer_{uuid4().hex}',
+                password='testpass123',
+                role='washer',
+                is_staff=False,
+            )
+        self.client.force_authenticate(user=self.admin)
+        team_response = self.client.post('/orders/scheduled/teams/', {
+            'name': 'Morning pickups',
+            'members': [self.staff.id, staff_role_user.id],
+        })
+
+        self.assertEqual(team_response.status_code, 201)
+        team_id = team_response.data['id']
+        self.assertEqual(len(team_response.data['member_details']), 2)
+
+        response = self.client.post(self.list_url, {
+            'title': 'Scheduled pickup',
+            'date': '2026-12-01',
+            'time': '09:30',
+            'assigned_staff': [staff_role_user.id],
+            'assigned_teams': [team_id],
+        })
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data['assigned_staff'], [staff_role_user.id])
+        self.assertEqual(response.data['assigned_teams'], [team_id])
+
+        self.assertEqual(self.client.get('/orders/scheduled/assignees/').status_code, 200)
+        self.client.force_authenticate(user=staff_role_user)
+        staff_schedule = self.client.get(self.list_url)
+        self.assertEqual([entry['id'] for entry in staff_schedule.data], [response.data['id']])
+        self.assertNotIn('reminder_message', staff_schedule.data[0])
+
+        self.client.force_authenticate(user=self.admin)
+        self.assertEqual(self.client.delete(f'/orders/scheduled/teams/{team_id}/').status_code, 204)
+
+    def test_non_admin_cannot_manage_or_list_schedule_assignments(self):
+        self.client.force_authenticate(user=self.staff)
+        self.assertEqual(self.client.get('/orders/scheduled/assignees/').status_code, 403)
+        self.assertEqual(self.client.get('/orders/scheduled/teams/').status_code, 403)
+        self.assertEqual(
+            self.client.post('/orders/scheduled/teams/', {'name': 'Unauthorized'}).status_code,
+            403,
+        )
 
     def test_admin_can_send_reminder_and_timestamp_is_saved(self):
         entry = ScheduleEntry.objects.create(

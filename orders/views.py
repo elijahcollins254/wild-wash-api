@@ -1,7 +1,8 @@
 # orders/views.py
 from django.db import models
 from django.db import transaction
-from django.db.models import Prefetch
+from django.db.models import Prefetch, Q
+from django.contrib.auth import get_user_model
 from django.conf import settings
 from django.http import StreamingHttpResponse
 from django.shortcuts import get_object_or_404
@@ -15,7 +16,7 @@ from rest_framework.authentication import SessionAuthentication, TokenAuthentica
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from .models import Order, OrderEvent, OrderReview, ScheduleEntry, ScheduleEntryRating
+from .models import Order, OrderEvent, OrderReview, ScheduleEntry, ScheduleEntryRating, ScheduleTeam
 from .serializers import (
     OrderListSerializer,
     OrderCreateSerializer,
@@ -26,6 +27,9 @@ from .serializers import (
     ScheduleEntrySerializer,
     ScheduleEntryRatingSerializer,
     ScheduleLocationConfirmationSerializer,
+    ScheduleStaffOptionSerializer,
+    ScheduleTeamSerializer,
+    StaffScheduleEntrySerializer,
 )
 from .events import order_event_stream, user_order_event_groups
 from .schedule_reminders import (
@@ -42,6 +46,8 @@ from users.models import Location
 import logging
 
 logger = logging.getLogger(__name__)
+User = get_user_model()
+SCHEDULE_STAFF_ROLES = ('staff', 'washer', 'folder', 'fumigator', 'rider')
 
 
 class IsScheduleAdmin(permissions.BasePermission):
@@ -56,11 +62,56 @@ class IsScheduleAdmin(permissions.BasePermission):
         )
 
 
+def is_schedule_admin(user):
+    return bool(
+        user
+        and user.is_authenticated
+        and (user.is_superuser or (user.is_staff and user.has_role('admin')))
+    )
+
+
+def is_schedule_staff(user):
+    return bool(
+        user
+        and user.is_authenticated
+        and (
+            user.is_staff
+            or user.has_any_role(SCHEDULE_STAFF_ROLES)
+        )
+    )
+
+
+class IsScheduleAdminOrAssignedStaff(permissions.BasePermission):
+    message = 'Administrator or assigned staff access is required.'
+
+    def has_permission(self, request, view):
+        if is_schedule_admin(request.user):
+            return True
+        return request.method in permissions.SAFE_METHODS and is_schedule_staff(request.user)
+
+
 class ScheduleEntryListView(generics.ListCreateAPIView):
     queryset = ScheduleEntry.objects.all()
     serializer_class = ScheduleEntrySerializer
-    permission_classes = [IsScheduleAdmin]
+    permission_classes = [IsScheduleAdminOrAssignedStaff]
     pagination_class = None
+
+    def get_queryset(self):
+        queryset = ScheduleEntry.objects.select_related('created_by').prefetch_related(
+            'assigned_staff',
+            'assigned_teams',
+        )
+        if is_schedule_admin(self.request.user):
+            return queryset
+        return queryset.filter(
+            Q(assigned_staff=self.request.user)
+            | Q(assigned_teams__members=self.request.user)
+        ).distinct()
+
+    def get_serializer_class(self):
+        if is_schedule_admin(self.request.user):
+            return ScheduleEntrySerializer
+        return StaffScheduleEntrySerializer
 
     def perform_create(self, serializer):
         serializer.save(created_by=self.request.user)
@@ -69,7 +120,21 @@ class ScheduleEntryListView(generics.ListCreateAPIView):
 class ScheduleEntryDetailView(generics.RetrieveUpdateDestroyAPIView):
     queryset = ScheduleEntry.objects.all()
     serializer_class = ScheduleEntrySerializer
-    permission_classes = [IsScheduleAdmin]
+    permission_classes = [IsScheduleAdminOrAssignedStaff]
+
+    def get_queryset(self):
+        queryset = ScheduleEntry.objects.all()
+        if is_schedule_admin(self.request.user):
+            return queryset
+        return queryset.filter(
+            Q(assigned_staff=self.request.user)
+            | Q(assigned_teams__members=self.request.user)
+        ).distinct()
+
+    def get_serializer_class(self):
+        if is_schedule_admin(self.request.user):
+            return ScheduleEntrySerializer
+        return StaffScheduleEntrySerializer
 
     def perform_update(self, serializer):
         was_completed = serializer.instance.completed
@@ -77,6 +142,31 @@ class ScheduleEntryDetailView(generics.RetrieveUpdateDestroyAPIView):
         if not was_completed and entry.completed:
             send_schedule_rating_invitation(entry)
             entry.refresh_from_db()
+
+
+class ScheduleAssigneeListView(APIView):
+    permission_classes = [IsScheduleAdmin]
+
+    def get(self, request):
+        staff = User.objects.filter(is_active=True).filter(
+            Q(is_staff=True)
+            | Q(role__in=SCHEDULE_STAFF_ROLES)
+            | Q(role_grants__role__in=SCHEDULE_STAFF_ROLES)
+        ).exclude(is_superuser=True).distinct().order_by('first_name', 'last_name', 'username')
+        return Response(ScheduleStaffOptionSerializer(staff, many=True).data)
+
+
+class ScheduleTeamListCreateView(generics.ListCreateAPIView):
+    queryset = ScheduleTeam.objects.prefetch_related('members').all()
+    serializer_class = ScheduleTeamSerializer
+    permission_classes = [IsScheduleAdmin]
+    pagination_class = None
+
+
+class ScheduleTeamDetailView(generics.RetrieveUpdateDestroyAPIView):
+    queryset = ScheduleTeam.objects.prefetch_related('members').all()
+    serializer_class = ScheduleTeamSerializer
+    permission_classes = [IsScheduleAdmin]
 
 
 class ScheduleEntryRatingRequestView(APIView):

@@ -580,6 +580,16 @@ class ScheduleEntry(models.Model):
         on_delete=models.SET_NULL,
         related_name='schedule_entries',
     )
+    assigned_staff = models.ManyToManyField(
+        settings.AUTH_USER_MODEL,
+        blank=True,
+        related_name='assigned_schedule_entries',
+    )
+    assigned_teams = models.ManyToManyField(
+        'ScheduleTeam',
+        blank=True,
+        related_name='schedule_entries',
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -589,6 +599,23 @@ class ScheduleEntry(models.Model):
 
     def __str__(self):
         return f'{self.title} ({self.date} {self.time})'
+
+
+class ScheduleTeam(models.Model):
+    name = models.CharField(max_length=100, unique=True)
+    members = models.ManyToManyField(
+        settings.AUTH_USER_MODEL,
+        blank=True,
+        related_name='schedule_teams',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['name']
+
+    def __str__(self):
+        return self.name
 
 
 class ScheduleEntryRating(models.Model):

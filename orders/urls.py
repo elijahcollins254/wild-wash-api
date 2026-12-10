@@ -27,12 +27,18 @@ from .views import (
     ScheduleEntryRatingRequestView,
     ScheduleEntryRatingView,
     ScheduleLocationRequestView,
+    ScheduleAssigneeListView,
+    ScheduleTeamListCreateView,
+    ScheduleTeamDetailView,
 )
 
 urlpatterns = [
     path('', OrderListCreateView.as_view(), name='order-list'),
     path('events/', OrderEventsView.as_view(), name='order-events'),
     path('scheduled/', ScheduleEntryListView.as_view(), name='scheduled-order-list'),
+    path('scheduled/assignees/', ScheduleAssigneeListView.as_view(), name='scheduled-order-assignees'),
+    path('scheduled/teams/', ScheduleTeamListCreateView.as_view(), name='scheduled-team-list'),
+    path('scheduled/teams/<int:pk>/', ScheduleTeamDetailView.as_view(), name='scheduled-team-detail'),
     path('scheduled/location/<str:token>/', ScheduleLocationRequestView.as_view(), name='scheduled-location-request'),
     path('scheduled/rating/<str:token>/', ScheduleEntryRatingView.as_view(), name='scheduled-order-rating'),
     path('scheduled/<int:pk>/send-reminder/', ScheduleEntryReminderView.as_view(), name='scheduled-order-reminder'),

@@ -89,8 +89,29 @@ class UserProfileView(APIView):
 
     def patch(self, request):
         """Update the current user's profile"""
-        protected_fields = {"role", "roles", "staff_type", "is_staff", "is_superuser"}
-        if protected_fields.intersection(request.data.keys()):
+        protected_fields = {
+            "role": request.user.role,
+            "roles": request.user.roles,
+            "staff_type": request.user.staff_type,
+            "is_staff": request.user.is_staff,
+            "is_superuser": request.user.is_superuser,
+        }
+        changed_protected_fields = []
+        for field, current_value in protected_fields.items():
+            if field not in request.data:
+                continue
+            submitted_value = request.data[field]
+            if field == "roles":
+                unchanged = (
+                    isinstance(submitted_value, list)
+                    and set(submitted_value) == set(current_value)
+                )
+            else:
+                unchanged = submitted_value == current_value
+            if not unchanged:
+                changed_protected_fields.append(field)
+
+        if changed_protected_fields:
             return Response(
                 {"detail": "Staff roles and access can only be changed by an administrator."},
                 status=status.HTTP_403_FORBIDDEN,
