@@ -561,6 +561,13 @@ class ScheduleEntry(models.Model):
     time = models.TimeField()
     completed = models.BooleanField(default=False)
     automatic_reminder_enabled = models.BooleanField(default=False)
+    reminder_template = models.ForeignKey(
+        'ScheduleMessageTemplate',
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='reminder_entries',
+    )
     reminder_lead_minutes = models.PositiveSmallIntegerField(
         choices=REMINDER_LEAD_TIME_CHOICES,
         default=0,
@@ -571,6 +578,13 @@ class ScheduleEntry(models.Model):
     automatic_reminder_last_error = models.TextField(blank=True, default='')
     rating_request_token_hash = models.CharField(max_length=64, blank=True, default='', db_index=True)
     rating_request_expires_at = models.DateTimeField(null=True, blank=True)
+    rating_template = models.ForeignKey(
+        'ScheduleMessageTemplate',
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='rating_entries',
+    )
     rating_request_sent_at = models.DateTimeField(null=True, blank=True)
     rating_request_last_error = models.TextField(blank=True, default='')
     created_by = models.ForeignKey(
@@ -616,6 +630,41 @@ class ScheduleTeam(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class ScheduleMessageTemplate(models.Model):
+    CATEGORY_REMINDER = 'reminder'
+    CATEGORY_RATING = 'rating'
+    CATEGORY_CHOICES = [
+        (CATEGORY_REMINDER, 'Reminder'),
+        (CATEGORY_RATING, 'Rating request'),
+    ]
+
+    name = models.CharField(max_length=100)
+    category = models.CharField(max_length=20, choices=CATEGORY_CHOICES)
+    message = models.TextField(max_length=1200)
+    is_active = models.BooleanField(default=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='schedule_message_templates',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['category', 'name']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['category', 'name'],
+                name='unique_schedule_template_category_name',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.name} ({self.get_category_display()})'
 
 
 class ScheduleEntryRating(models.Model):

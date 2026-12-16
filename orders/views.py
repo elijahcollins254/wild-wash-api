@@ -16,7 +16,15 @@ from rest_framework.authentication import SessionAuthentication, TokenAuthentica
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from .models import Order, OrderEvent, OrderReview, ScheduleEntry, ScheduleEntryRating, ScheduleTeam
+from .models import (
+    Order,
+    OrderEvent,
+    OrderReview,
+    ScheduleEntry,
+    ScheduleEntryRating,
+    ScheduleMessageTemplate,
+    ScheduleTeam,
+)
 from .serializers import (
     OrderListSerializer,
     OrderCreateSerializer,
@@ -27,6 +35,7 @@ from .serializers import (
     ScheduleEntrySerializer,
     ScheduleEntryRatingSerializer,
     ScheduleLocationConfirmationSerializer,
+    ScheduleMessageTemplateSerializer,
     ScheduleStaffOptionSerializer,
     ScheduleTeamSerializer,
     StaffScheduleEntrySerializer,
@@ -166,6 +175,22 @@ class ScheduleTeamListCreateView(generics.ListCreateAPIView):
 class ScheduleTeamDetailView(generics.RetrieveUpdateDestroyAPIView):
     queryset = ScheduleTeam.objects.prefetch_related('members').all()
     serializer_class = ScheduleTeamSerializer
+    permission_classes = [IsScheduleAdmin]
+
+
+class ScheduleMessageTemplateListCreateView(generics.ListCreateAPIView):
+    queryset = ScheduleMessageTemplate.objects.all()
+    serializer_class = ScheduleMessageTemplateSerializer
+    permission_classes = [IsScheduleAdmin]
+    pagination_class = None
+
+    def perform_create(self, serializer):
+        serializer.save(created_by=self.request.user)
+
+
+class ScheduleMessageTemplateDetailView(generics.RetrieveUpdateDestroyAPIView):
+    queryset = ScheduleMessageTemplate.objects.all()
+    serializer_class = ScheduleMessageTemplateSerializer
     permission_classes = [IsScheduleAdmin]
 
 

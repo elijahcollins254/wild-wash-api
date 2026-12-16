@@ -8,6 +8,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from .models import ScheduleEntry
+from .schedule_messages import render_schedule_message_template
 from .schedule_reminders import send_schedule_sms
 
 
@@ -47,8 +48,10 @@ def send_schedule_rating_invitation(entry):
 
         frontend_url = getattr(settings, 'WILDWASH_FRONTEND_URL', 'https://www.wildwash.co.ke').rstrip('/')
         rating_url = f'{frontend_url}/schedule/rating/{token}'
+        additional_message = render_schedule_message_template(entry.rating_template, entry)
         message = (
             f'Thank you for choosing Wildwash for {entry.title}. '
+            f'{additional_message + " " if additional_message else ""}'
             f'Please rate our service and share a comment, opinion, or complaint: {rating_url}'
         )
         try:

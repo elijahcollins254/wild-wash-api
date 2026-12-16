@@ -2,7 +2,15 @@
 from django.db.models import Q
 from rest_framework import serializers
 from django.contrib.auth import get_user_model
-from .models import Order, OrderItem, OrderReview, ScheduleEntry, ScheduleEntryRating, ScheduleTeam
+from .models import (
+    Order,
+    OrderItem,
+    OrderReview,
+    ScheduleEntry,
+    ScheduleEntryRating,
+    ScheduleMessageTemplate,
+    ScheduleTeam,
+)
 from services.models import Service
 from users.models import Location
 from decimal import Decimal
@@ -48,6 +56,32 @@ class ScheduleTeamSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'member_details']
 
 
+class ScheduleMessageTemplateSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ScheduleMessageTemplate
+        fields = ['id', 'name', 'category', 'message', 'is_active', 'created_at', 'updated_at']
+        read_only_fields = ['id', 'created_at', 'updated_at']
+
+    def validate_message(self, value):
+        if not value.strip():
+            raise serializers.ValidationError('Template message cannot be empty.')
+        return value.strip()
+
+    def validate_category(self, value):
+        if (
+            self.instance
+            and value != self.instance.category
+            and (
+                self.instance.reminder_entries.exists()
+                or self.instance.rating_entries.exists()
+            )
+        ):
+            raise serializers.ValidationError(
+                'The message type cannot change while this template is assigned to scheduled orders.'
+            )
+        return value
+
+
 class ScheduleEntrySerializer(serializers.ModelSerializer):
     customer_rating = serializers.SerializerMethodField()
     assigned_staff = serializers.PrimaryKeyRelatedField(
@@ -59,6 +93,20 @@ class ScheduleEntrySerializer(serializers.ModelSerializer):
         queryset=ScheduleTeam.objects.all(),
         many=True,
         required=False,
+    )
+    reminder_template = serializers.PrimaryKeyRelatedField(
+        queryset=ScheduleMessageTemplate.objects.filter(
+            category=ScheduleMessageTemplate.CATEGORY_REMINDER,
+        ),
+        required=False,
+        allow_null=True,
+    )
+    rating_template = serializers.PrimaryKeyRelatedField(
+        queryset=ScheduleMessageTemplate.objects.filter(
+            category=ScheduleMessageTemplate.CATEGORY_RATING,
+        ),
+        required=False,
+        allow_null=True,
     )
 
     class Meta:
@@ -77,6 +125,7 @@ class ScheduleEntrySerializer(serializers.ModelSerializer):
             'time',
             'completed',
             'automatic_reminder_enabled',
+            'reminder_template',
             'reminder_lead_minutes',
             'reminder_message',
             'reminder_sent_at',
@@ -85,6 +134,7 @@ class ScheduleEntrySerializer(serializers.ModelSerializer):
             'rating_request_sent_at',
             'rating_request_last_error',
             'customer_rating',
+            'rating_template',
             'assigned_staff',
             'assigned_teams',
             'created_by',
@@ -146,6 +196,7 @@ class ScheduleEntrySerializer(serializers.ModelSerializer):
             instance.location_request_expires_at = None
         reminder_fields = event_fields + (
             'automatic_reminder_enabled',
+            'reminder_template',
             'reminder_lead_minutes',
             'reminder_message',
         )

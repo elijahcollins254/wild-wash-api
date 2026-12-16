@@ -9,6 +9,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from .models import ScheduleEntry
+from .schedule_messages import render_schedule_message_template
 
 
 logger = logging.getLogger(__name__)
@@ -47,13 +48,17 @@ def issue_location_request_link(entry):
 def send_schedule_sms_with_location_link(entry):
     link = issue_location_request_link(entry)
     reminder_message = schedule_reminder_default_message(entry)
+    message_parts = [reminder_message]
+    template_message = render_schedule_message_template(entry.reminder_template, entry)
+    if template_message:
+        message_parts.append(template_message)
     if entry.reminder_message.strip():
-        reminder_message = f'{reminder_message} Additional message: {entry.reminder_message.strip()}'
+        message_parts.append(f'Additional message: {entry.reminder_message.strip()}')
     address_request = (
         'Please enter your address using this link so we can execute your order '
         f'efficiently and on time: {link}'
     )
-    sms_body = f'{reminder_message} {address_request}'
+    sms_body = f'{" ".join(message_parts)} {address_request}'
     try:
         result = send_schedule_sms(entry.phone, sms_body)
     except Exception:

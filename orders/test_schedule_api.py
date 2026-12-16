@@ -9,7 +9,7 @@ from django.utils import timezone
 from django.test import override_settings
 from rest_framework.test import APITestCase
 
-from .models import ScheduleEntry, ScheduleEntryRating, ScheduleTeam
+from .models import ScheduleEntry, ScheduleEntryRating, ScheduleMessageTemplate, ScheduleTeam
 from .schedule_reminders import (
     issue_location_request_link,
     process_due_schedule_reminders,
@@ -218,6 +218,63 @@ class ScheduleEntryApiTests(APITestCase):
         self.assertEqual(response.data['reminder_lead_minutes'], 1440)
         self.assertEqual(response.data['reminder_message'], 'Our driver is on the way.')
         self.assertIsNone(response.data['automatic_reminder_sent_at'])
+
+    def test_selected_rating_template_is_included_in_rating_sms(self):
+        template = ScheduleMessageTemplate.objects.create(
+            name='Friendly feedback request',
+            category=ScheduleMessageTemplate.CATEGORY_RATING,
+            message='Hi {{customer}}, thanks for booking {{service}} on {{date}}.',
+        )
+        self.client.force_authenticate(user=self.admin)
+
+        with patch('orders.schedule_feedback.send_schedule_sms') as send_schedule_sms:
+            send_schedule_sms.return_value = {'status': 'success', 'message': 'sent'}
+            with override_settings(WILDWASH_FRONTEND_URL='https://wildwash.example'):
+                created = self.client.post(self.list_url, {
+                    'title': 'Laundry pickup',
+                    'customer': 'Alex',
+                    'phone': '+254712345678',
+                    'date': '2026-12-03',
+                    'time': '10:00',
+                    'rating_template': template.id,
+                })
+                self.assertEqual(created.status_code, 201)
+                response = self.client.patch(
+                    f'{self.list_url}{created.data["id"]}/',
+                    {'completed': True},
+                )
+
+        self.assertEqual(response.status_code, 200)
+        sent_message = send_schedule_sms.call_args.args[1]
+        self.assertIn('Hi Alex, thanks for booking Laundry pickup on Thursday, 3 December 2026.', sent_message)
+        self.assertIn('Please rate our service and share a comment, opinion, or complaint:', sent_message)
+        self.assertIn('https://wildwash.example/schedule/rating/', sent_message)
+
+    def test_selected_reminder_template_is_included_in_schedule_sms(self):
+        template = ScheduleMessageTemplate.objects.create(
+            name='Driver arrival details',
+            category=ScheduleMessageTemplate.CATEGORY_REMINDER,
+            message='Hello {{customer}}, our team is coming for {{service}} at {{time}}.',
+        )
+        entry = ScheduleEntry.objects.create(
+            title='Laundry pickup',
+            customer='Alex',
+            phone='+254712345678',
+            date='2026-12-01',
+            time='09:30',
+            reminder_template=template,
+            created_by=self.admin,
+        )
+        self.client.force_authenticate(user=self.admin)
+
+        with patch('orders.schedule_reminders.send_schedule_sms') as send_schedule_sms:
+            send_schedule_sms.return_value = {'status': 'success', 'message': 'sent'}
+            with override_settings(WILDWASH_FRONTEND_URL='https://wildwash.example'):
+                response = self.client.post(f'{self.list_url}{entry.pk}/send-reminder/')
+
+        self.assertEqual(response.status_code, 200)
+        sent_message = send_schedule_sms.call_args.args[1]
+        self.assertIn('Hello Alex, our team is coming for Laundry pickup at 9:30 AM.', sent_message)
 
     def test_automatic_reminder_requires_a_phone_number(self):
         self.client.force_authenticate(user=self.admin)

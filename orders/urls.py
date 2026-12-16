@@ -30,6 +30,8 @@ from .views import (
     ScheduleAssigneeListView,
     ScheduleTeamListCreateView,
     ScheduleTeamDetailView,
+    ScheduleMessageTemplateListCreateView,
+    ScheduleMessageTemplateDetailView,
 )
 
 urlpatterns = [
@@ -39,6 +41,8 @@ urlpatterns = [
     path('scheduled/assignees/', ScheduleAssigneeListView.as_view(), name='scheduled-order-assignees'),
     path('scheduled/teams/', ScheduleTeamListCreateView.as_view(), name='scheduled-team-list'),
     path('scheduled/teams/<int:pk>/', ScheduleTeamDetailView.as_view(), name='scheduled-team-detail'),
+    path('scheduled/message-templates/', ScheduleMessageTemplateListCreateView.as_view(), name='scheduled-message-template-list'),
+    path('scheduled/message-templates/<int:pk>/', ScheduleMessageTemplateDetailView.as_view(), name='scheduled-message-template-detail'),
     path('scheduled/location/<str:token>/', ScheduleLocationRequestView.as_view(), name='scheduled-location-request'),
     path('scheduled/rating/<str:token>/', ScheduleEntryRatingView.as_view(), name='scheduled-order-rating'),
     path('scheduled/<int:pk>/send-reminder/', ScheduleEntryReminderView.as_view(), name='scheduled-order-reminder'),
