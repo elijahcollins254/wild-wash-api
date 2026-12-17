@@ -90,6 +90,7 @@ class LaundryOrderEndpointTests(DjangoTestCase):
 				username=f'laundry_rider_{suffix}',
 				password='testpass123',
 				role='rider',
+				phone='+254711234567',
 				service_location=self.location,
 			)
 			self.customer = User.objects.create_user(
@@ -221,6 +222,67 @@ class LaundryOrderEndpointTests(DjangoTestCase):
 		)
 
 		self.assertEqual(response.status_code, 403)
+		rider_sms_response = self.rider_client.post(
+			f'/orders/laundry/{self.assigned_order.code}/send-rider-sms/',
+			{'rider_id': self.rider.id, 'task': 'pickup'},
+			format='json',
+		)
+		self.assertEqual(rider_sms_response.status_code, 403)
+
+	def test_staff_can_list_riders_for_their_location(self):
+		response = self.manager_client.get('/orders/laundry/riders/')
+
+		self.assertEqual(response.status_code, 200)
+		self.assertEqual(response.data, [{
+			'id': self.rider.id,
+			'name': self.rider.username,
+			'phone': self.rider.phone,
+		}])
+
+	def test_staff_can_send_pickup_sms_to_selected_rider(self):
+		send_sms = Mock(return_value={'status': 'success', 'message': 'sent'})
+		sms_service_stub = SimpleNamespace(
+			AfricasTalkingSMSService=Mock(
+				return_value=SimpleNamespace(send_sms=send_sms)
+			)
+		)
+		with patch.dict('sys.modules', {'services.sms_service': sms_service_stub}):
+			response = self.manager_client.post(
+				f'/orders/laundry/{self.assigned_order.code}/send-rider-sms/',
+				{'rider_id': self.rider.id, 'task': 'pickup'},
+				format='json',
+			)
+
+		self.assertEqual(response.status_code, 200, response.data)
+		send_sms.assert_called_once()
+		self.assertEqual(send_sms.call_args.args[0], self.rider.phone)
+		self.assertIn('pickup job', send_sms.call_args.args[1])
+		self.assertIn('Customer pickup', send_sms.call_args.args[1])
+		self.assertIn('Customer delivery', send_sms.call_args.args[1])
+		self.assertTrue(
+			self.assigned_order.events.filter(
+				event_type='laundry_rider_sms_sent',
+				data__task='pickup',
+				data__rider_id=self.rider.id,
+			).exists()
+		)
+
+	def test_staff_cannot_send_rider_sms_outside_their_location(self):
+		with patch('django.db.transaction.on_commit'):
+			other_rider = User.objects.create_user(
+				username=f'other_laundry_rider_{uuid4().hex}',
+				password='testpass123',
+				role='rider',
+				phone='+254711111111',
+				service_location=self.other_location,
+			)
+		response = self.manager_client.post(
+			f'/orders/laundry/{self.assigned_order.code}/send-rider-sms/',
+			{'rider_id': other_rider.id, 'task': 'delivery'},
+			format='json',
+		)
+
+		self.assertEqual(response.status_code, 400)
 
 	def test_staff_can_send_payment_link_sms_and_audit_it(self):
 		send_sms = Mock(return_value={'status': 'success', 'message': 'sent'})

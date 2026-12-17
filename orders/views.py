@@ -677,6 +677,138 @@ class LaundryOrderDetailView(APIView):
         return Response(OrderListSerializer(order, context={'request': request}).data)
 
 
+class LaundryOrderRidersView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        if not is_laundry_manager(request.user):
+            return Response(
+                {'detail': 'Only laundry staff can view riders for assignment.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        riders = User.objects.filter(is_active=True).filter(
+            Q(role='rider') | Q(role_grants__role='rider')
+        ).distinct()
+        if not request.user.is_superuser:
+            if not request.user.service_location_id:
+                return Response([])
+            riders = riders.filter(service_location_id=request.user.service_location_id)
+
+        return Response([
+            {
+                'id': rider.id,
+                'name': (f'{rider.first_name} {rider.last_name}'.strip() or rider.username),
+                'phone': rider.phone or '',
+            }
+            for rider in riders.order_by('first_name', 'last_name', 'username')
+            if rider.phone and rider.phone.strip()
+        ])
+
+
+class LaundryOrderRiderSMSView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, code):
+        if not is_laundry_manager(request.user):
+            return Response(
+                {'detail': 'Only laundry staff can send rider SMS messages.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        order = laundry_order_for_manager(request.user, code)
+        rider_id = request.data.get('rider_id')
+        task = request.data.get('task')
+        if not isinstance(rider_id, int) or isinstance(rider_id, bool):
+            return Response(
+                {'rider_id': ['Choose a valid rider.']},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if task not in ('pickup', 'delivery'):
+            return Response(
+                {'task': ['Choose either pickup or delivery.']},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        rider = User.objects.filter(pk=rider_id, is_active=True).filter(
+            Q(role='rider') | Q(role_grants__role='rider')
+        ).first()
+        if rider is None:
+            return Response(
+                {'detail': 'The selected active rider was not found.'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        if not request.user.is_superuser and rider.service_location_id != order.service_location_id:
+            return Response(
+                {'detail': 'Choose a rider assigned to this laundry location.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not rider.phone or not rider.phone.strip():
+            return Response(
+                {'detail': 'Add a phone number to the selected rider before sending an SMS.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        customer_name = order.customer_name or (
+            f'{order.user.first_name} {order.user.last_name}'.strip()
+            if order.user else ''
+        ) or 'Customer'
+        customer_phone = order.customer_phone or (order.user.phone if order.user else '')
+        address_label = 'Pickup' if task == 'pickup' else 'Delivery'
+        task_address = order.pickup_address if task == 'pickup' else order.dropoff_address
+        message_lines = [
+            f'Wildwash {task} job: order {order.code}.',
+            f'{address_label} location: {task_address or "Not provided"}.',
+            f'Pickup: {order.pickup_address or "Not provided"}; delivery: {order.dropoff_address or "Not provided"}.',
+            f'Customer: {customer_name}{f", {customer_phone}" if customer_phone else ""}.',
+            f'Laundry: {order.quantity or order.items} items'
+            f'{f", {order.service.name}" if order.service else ""}.',
+        ]
+        if order.description:
+            message_lines.append(f'Notes: {order.description}')
+        message = ' '.join(message_lines)
+
+        try:
+            from services.sms_service import AfricasTalkingSMSService
+
+            result = AfricasTalkingSMSService().send_sms(rider.phone, message)
+        except Exception:
+            logger.exception(
+                'Could not send %s SMS for laundry order %s to rider %s.',
+                task,
+                order.code,
+                rider.pk,
+            )
+            result = None
+
+        if not result or result.get('status') != 'success':
+            logger.error(
+                'Failed to send %s SMS for laundry order %s to rider %s: %s',
+                task,
+                order.code,
+                rider.pk,
+                result.get('message', 'No response from SMS service') if result else 'No response from SMS service',
+            )
+            OrderEvent.objects.create(
+                order=order,
+                actor=request.user,
+                event_type='laundry_rider_sms_failed',
+                data={'task': task, 'rider_id': rider.pk},
+            )
+            return Response(
+                {'detail': "Africa's Talking could not send the SMS. Please try again."},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+
+        OrderEvent.objects.create(
+            order=order,
+            actor=request.user,
+            event_type='laundry_rider_sms_sent',
+            data={'task': task, 'rider_id': rider.pk},
+        )
+        return Response({'detail': 'SMS sent successfully.'})
+
+
 class LaundryOrderSendLinkView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
