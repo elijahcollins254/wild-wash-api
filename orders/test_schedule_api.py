@@ -47,6 +47,7 @@ class ScheduleEntryApiTests(APITestCase):
         response = self.client.post(self.list_url, {
             'title': 'Laundry pickup',
             'customer': 'Alex',
+            'source': 'tiktok',
             'phone': '+254712345678',
             'location': 'Westlands, Nairobi',
             'reference': 'WW-123',
@@ -57,6 +58,7 @@ class ScheduleEntryApiTests(APITestCase):
         self.assertEqual(response.status_code, 201)
         entry_id = response.data['id']
         self.assertEqual(response.data['phone'], '+254712345678')
+        self.assertEqual(response.data['source'], 'tiktok')
         self.assertEqual(response.data['location'], 'Westlands, Nairobi')
         self.assertFalse(response.data['automatic_reminder_enabled'])
         self.assertEqual(response.data['created_by'], self.admin.id)
@@ -69,10 +71,15 @@ class ScheduleEntryApiTests(APITestCase):
         detail_url = f'{self.list_url}{entry_id}/'
         with patch('orders.schedule_feedback.send_schedule_sms') as send_schedule_sms:
             send_schedule_sms.return_value = {'status': 'success', 'message': 'sent'}
-            response = self.client.patch(detail_url, {'completed': True, 'date': '2026-12-02'})
+            response = self.client.patch(detail_url, {
+                'completed': True,
+                'date': '2026-12-02',
+                'source': 'instagram',
+            })
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.data['completed'])
         self.assertEqual(response.data['date'], '2026-12-02')
+        self.assertEqual(response.data['source'], 'instagram')
 
         response = self.client.delete(detail_url)
         self.assertEqual(response.status_code, 204)

@@ -537,6 +537,13 @@ class OrderReview(models.Model):
 
 
 class ScheduleEntry(models.Model):
+    SOURCE_CHOICES = [
+        ('', 'Not specified'),
+        ('tiktok', 'TikTok'),
+        ('instagram', 'Instagram'),
+        ('poster', 'Poster'),
+        ('referral', 'Referral'),
+    ]
     REMINDER_LEAD_TIME_CHOICES = [
         (0, 'At scheduled time'),
         (60, '1 hour before'),
@@ -549,6 +556,7 @@ class ScheduleEntry(models.Model):
 
     title = models.CharField(max_length=100)
     customer = models.CharField(max_length=80, blank=True, default='')
+    source = models.CharField(max_length=20, choices=SOURCE_CHOICES, blank=True, default='')
     phone = models.CharField(max_length=20, blank=True, default='')
     location = models.CharField(max_length=255, blank=True, default='')
     location_latitude = models.FloatField(null=True, blank=True)
