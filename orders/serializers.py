@@ -156,8 +156,6 @@ class ScheduleEntrySerializer(serializers.ModelSerializer):
             'automatic_reminder_last_error',
             'rating_request_sent_at',
             'rating_request_last_error',
-            'building',
-            'street',
             'created_by',
             'created_at',
             'updated_at',
