@@ -45,6 +45,7 @@ from .serializers import (
 from .events import order_event_stream, user_order_event_groups
 from .schedule_reminders import (
     get_entry_for_location_token,
+    send_schedule_sms,
     send_schedule_sms_with_location_link,
 )
 from .schedule_feedback import (
@@ -140,9 +141,27 @@ class PublicScheduleBookingView(APIView):
     def post(self, request):
         serializer = PublicScheduleBookingSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        serializer.save(location_confirmed_at=timezone.now())
+        entry = serializer.save(location_confirmed_at=timezone.now())
+        booking_date = f'{entry.date:%A}, {entry.date.day} {entry.date:%B} {entry.date.year}'
+        booking_time = entry.time.strftime('%I:%M %p').lstrip('0')
+        message = (
+            f'WildWash: Your {entry.title} is booked for {booking_date} at {booking_time} EAT. '
+            f'Building: {entry.building}. Street: {entry.street}.'
+        )
+        try:
+            sms_result = send_schedule_sms(entry.phone, message)
+        except Exception:
+            logger.exception('Unable to send booking confirmation for schedule entry %s.', entry.pk)
+            sms_sent = False
+        else:
+            sms_sent = bool(sms_result and sms_result.get('status') == 'success')
+            if not sms_sent:
+                logger.error('Booking confirmation SMS failed for schedule entry %s.', entry.pk)
         return Response(
-            {'detail': 'Your booking request has been received. Our team will contact you to confirm.'},
+            {
+                'detail': 'Your service has been booked.' if sms_sent else 'Your service has been booked, but we could not send the confirmation SMS.',
+                'sms_sent': sms_sent,
+            },
             status=status.HTTP_201_CREATED,
         )
 

@@ -85,14 +85,17 @@ class ScheduleEntryApiTests(APITestCase):
         self.assertEqual(response.status_code, 204)
         self.assertFalse(ScheduleEntry.objects.filter(pk=entry_id).exists())
 
-    def test_customer_can_submit_a_public_booking_with_a_required_map_pin(self):
+    @patch('orders.views.send_schedule_sms')
+    def test_customer_can_submit_a_public_booking_with_a_required_map_pin(self, send_sms):
+        send_sms.return_value = {'status': 'success', 'message': 'sent'}
         booking_date = timezone.localdate() + timedelta(days=2)
         response = self.client.post('/orders/scheduled/book/', {
             'title': 'Laundry pickup',
             'customer': 'Alex Customer',
             'source': 'instagram',
             'phone': '+254712345678',
-            'location': 'Westlands, Nairobi',
+            'building': 'Acacia Apartments',
+            'street': 'Westlands Road',
             'location_latitude': -1.2676,
             'location_longitude': 36.8108,
             'date': booking_date.isoformat(),
@@ -100,23 +103,72 @@ class ScheduleEntryApiTests(APITestCase):
         }, format='json')
 
         self.assertEqual(response.status_code, 201)
-        self.assertIn('received', response.data['detail'])
+        self.assertTrue(response.data['sms_sent'])
+        self.assertEqual(response.data['detail'], 'Your service has been booked.')
         entry = ScheduleEntry.objects.get(title='Laundry pickup', customer='Alex Customer')
         self.assertEqual(entry.source, 'instagram')
         self.assertEqual(entry.phone, '+254712345678')
-        self.assertEqual(entry.location, 'Westlands, Nairobi')
+        self.assertEqual(entry.building, 'Acacia Apartments')
+        self.assertEqual(entry.street, 'Westlands Road')
+        self.assertEqual(entry.location, 'Acacia Apartments, Westlands Road')
         self.assertEqual(entry.location_latitude, -1.2676)
         self.assertEqual(entry.location_longitude, 36.8108)
         self.assertEqual(entry.date, booking_date)
         self.assertIsNone(entry.created_by)
         self.assertIsNotNone(entry.location_confirmed_at)
 
+    @patch('orders.views.send_schedule_sms')
+    def test_booking_confirmation_sms_contains_service_date_time_and_address(self, send_sms):
+        send_sms.return_value = {'status': 'success', 'message': 'sent'}
+        booking_date = timezone.localdate() + timedelta(days=2)
+
+        response = self.client.post('/orders/scheduled/book/', {
+            'title': 'Laundry pickup',
+            'customer': 'Alex Customer',
+            'phone': '+254712345678',
+            'building': 'Acacia Apartments',
+            'street': 'Westlands Road',
+            'location_latitude': -1.2676,
+            'location_longitude': 36.8108,
+            'date': booking_date.isoformat(),
+            'time': '10:00',
+        }, format='json')
+
+        self.assertEqual(response.status_code, 201)
+        self.assertTrue(response.data['sms_sent'])
+        send_sms.assert_called_once()
+        self.assertEqual(send_sms.call_args.args[0], '+254712345678')
+        message = send_sms.call_args.args[1]
+        self.assertIn('Your Laundry pickup is booked', message)
+        self.assertIn('Acacia Apartments', message)
+        self.assertIn('Westlands Road', message)
+
+    @patch('orders.views.send_schedule_sms')
+    def test_booking_persists_when_confirmation_sms_provider_fails(self, send_sms):
+        send_sms.side_effect = RuntimeError('SMS provider unavailable')
+        response = self.client.post('/orders/scheduled/book/', {
+            'title': 'Laundry pickup',
+            'customer': 'Alex Customer',
+            'phone': '+254712345678',
+            'building': 'Acacia Apartments',
+            'street': 'Westlands Road',
+            'location_latitude': -1.2676,
+            'location_longitude': 36.8108,
+            'date': (timezone.localdate() + timedelta(days=2)).isoformat(),
+            'time': '10:00',
+        }, format='json')
+
+        self.assertEqual(response.status_code, 201)
+        self.assertFalse(response.data['sms_sent'])
+        self.assertTrue(ScheduleEntry.objects.filter(customer='Alex Customer').exists())
+
     def test_public_booking_rejects_missing_or_invalid_map_pin(self):
         booking = {
             'title': 'Laundry pickup',
             'customer': 'Alex Customer',
             'phone': '+254712345678',
-            'location': 'Westlands, Nairobi',
+            'building': 'Acacia Apartments',
+            'street': 'Westlands Road',
             'date': (timezone.localdate() + timedelta(days=2)).isoformat(),
             'time': '10:00',
         }
@@ -139,7 +191,8 @@ class ScheduleEntryApiTests(APITestCase):
             'title': 'Laundry pickup',
             'customer': 'Alex Customer',
             'phone': '+254712345678',
-            'location': 'Westlands, Nairobi',
+            'building': 'Acacia Apartments',
+            'street': 'Westlands Road',
             'location_latitude': -1.2676,
             'location_longitude': 36.8108,
             'date': (timezone.localdate() - timedelta(days=1)).isoformat(),

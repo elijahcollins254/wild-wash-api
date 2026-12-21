@@ -558,6 +558,8 @@ class ScheduleEntry(models.Model):
     customer = models.CharField(max_length=80, blank=True, default='')
     source = models.CharField(max_length=20, choices=SOURCE_CHOICES, blank=True, default='')
     phone = models.CharField(max_length=20, blank=True, default='')
+    building = models.CharField(max_length=100, blank=True, default='')
+    street = models.CharField(max_length=255, blank=True, default='')
     location = models.CharField(max_length=255, blank=True, default='')
     location_latitude = models.FloatField(null=True, blank=True)
     location_longitude = models.FloatField(null=True, blank=True)

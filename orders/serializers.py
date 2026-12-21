@@ -119,6 +119,8 @@ class ScheduleEntrySerializer(serializers.ModelSerializer):
             'customer',
             'source',
             'phone',
+            'building',
+            'street',
             'location',
             'location_latitude',
             'location_longitude',
@@ -154,6 +156,8 @@ class ScheduleEntrySerializer(serializers.ModelSerializer):
             'automatic_reminder_last_error',
             'rating_request_sent_at',
             'rating_request_last_error',
+            'building',
+            'street',
             'created_by',
             'created_at',
             'updated_at',
@@ -225,13 +229,14 @@ class ScheduleEntrySerializer(serializers.ModelSerializer):
 class PublicScheduleBookingSerializer(serializers.ModelSerializer):
     customer = serializers.CharField(max_length=80)
     phone = serializers.CharField(max_length=20)
+    building = serializers.CharField(max_length=100)
+    street = serializers.CharField(max_length=255)
     source = serializers.ChoiceField(
         choices=ScheduleEntry.SOURCE_CHOICES,
         required=False,
         allow_blank=True,
         default='',
     )
-    location = serializers.CharField(max_length=255, trim_whitespace=True)
     location_latitude = serializers.FloatField(min_value=-90, max_value=90)
     location_longitude = serializers.FloatField(min_value=-180, max_value=180)
 
@@ -242,7 +247,8 @@ class PublicScheduleBookingSerializer(serializers.ModelSerializer):
             'customer',
             'source',
             'phone',
-            'location',
+            'building',
+            'street',
             'location_latitude',
             'location_longitude',
             'date',
@@ -259,6 +265,10 @@ class PublicScheduleBookingSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({'time': 'Choose a future time in East Africa time.'})
         return attrs
 
+    def create(self, validated_data):
+        validated_data['location'] = f"{validated_data['building']}, {validated_data['street']}"
+        return super().create(validated_data)
+
 
 class StaffScheduleEntrySerializer(serializers.ModelSerializer):
     class Meta:
@@ -269,6 +279,8 @@ class StaffScheduleEntrySerializer(serializers.ModelSerializer):
             'customer',
             'source',
             'phone',
+            'building',
+            'street',
             'location',
             'location_latitude',
             'location_longitude',
