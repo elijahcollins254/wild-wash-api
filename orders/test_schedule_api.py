@@ -85,6 +85,70 @@ class ScheduleEntryApiTests(APITestCase):
         self.assertEqual(response.status_code, 204)
         self.assertFalse(ScheduleEntry.objects.filter(pk=entry_id).exists())
 
+    def test_customer_can_submit_a_public_booking_with_a_required_map_pin(self):
+        booking_date = timezone.localdate() + timedelta(days=2)
+        response = self.client.post('/orders/scheduled/book/', {
+            'title': 'Laundry pickup',
+            'customer': 'Alex Customer',
+            'source': 'instagram',
+            'phone': '+254712345678',
+            'location': 'Westlands, Nairobi',
+            'location_latitude': -1.2676,
+            'location_longitude': 36.8108,
+            'date': booking_date.isoformat(),
+            'time': '10:00',
+        }, format='json')
+
+        self.assertEqual(response.status_code, 201)
+        self.assertIn('received', response.data['detail'])
+        entry = ScheduleEntry.objects.get(title='Laundry pickup', customer='Alex Customer')
+        self.assertEqual(entry.source, 'instagram')
+        self.assertEqual(entry.phone, '+254712345678')
+        self.assertEqual(entry.location, 'Westlands, Nairobi')
+        self.assertEqual(entry.location_latitude, -1.2676)
+        self.assertEqual(entry.location_longitude, 36.8108)
+        self.assertEqual(entry.date, booking_date)
+        self.assertIsNone(entry.created_by)
+        self.assertIsNotNone(entry.location_confirmed_at)
+
+    def test_public_booking_rejects_missing_or_invalid_map_pin(self):
+        booking = {
+            'title': 'Laundry pickup',
+            'customer': 'Alex Customer',
+            'phone': '+254712345678',
+            'location': 'Westlands, Nairobi',
+            'date': (timezone.localdate() + timedelta(days=2)).isoformat(),
+            'time': '10:00',
+        }
+        missing_pin_response = self.client.post(
+            '/orders/scheduled/book/', booking, format='json',
+        )
+        self.assertEqual(missing_pin_response.status_code, 400)
+
+        response = self.client.post('/orders/scheduled/book/', {
+            **booking,
+            'location_latitude': -91,
+            'location_longitude': 36.8108,
+        }, format='json')
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(ScheduleEntry.objects.filter(customer='Alex Customer').exists())
+
+    def test_public_booking_rejects_past_dates(self):
+        response = self.client.post('/orders/scheduled/book/', {
+            'title': 'Laundry pickup',
+            'customer': 'Alex Customer',
+            'phone': '+254712345678',
+            'location': 'Westlands, Nairobi',
+            'location_latitude': -1.2676,
+            'location_longitude': 36.8108,
+            'date': (timezone.localdate() - timedelta(days=1)).isoformat(),
+            'time': '10:00',
+        }, format='json')
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(ScheduleEntry.objects.filter(customer='Alex Customer').exists())
+
     def test_completing_entry_sends_rating_sms_and_customer_can_leave_feedback(self):
         entry = ScheduleEntry.objects.create(
             title='Deep cleaning',

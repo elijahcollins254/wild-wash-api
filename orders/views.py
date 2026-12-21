@@ -12,6 +12,7 @@ from decimal import Decimal
 from datetime import datetime, timedelta
 from uuid import uuid4
 from rest_framework import generics, permissions, status
+from rest_framework.throttling import AnonRateThrottle
 from rest_framework.authentication import SessionAuthentication, TokenAuthentication
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
@@ -32,6 +33,7 @@ from .serializers import (
     LaundryOrderUpdateSerializer,
     LaundryRiderOrderSerializer,
     OrderReviewSerializer,
+    PublicScheduleBookingSerializer,
     ScheduleEntrySerializer,
     ScheduleEntryRatingSerializer,
     ScheduleLocationConfirmationSerializer,
@@ -124,6 +126,25 @@ class ScheduleEntryListView(generics.ListCreateAPIView):
 
     def perform_create(self, serializer):
         serializer.save(created_by=self.request.user)
+
+
+class ScheduleBookingThrottle(AnonRateThrottle):
+    rate = '10/hour'
+
+
+class PublicScheduleBookingView(APIView):
+    authentication_classes = []
+    permission_classes = [permissions.AllowAny]
+    throttle_classes = [ScheduleBookingThrottle]
+
+    def post(self, request):
+        serializer = PublicScheduleBookingSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        serializer.save(location_confirmed_at=timezone.now())
+        return Response(
+            {'detail': 'Your booking request has been received. Our team will contact you to confirm.'},
+            status=status.HTTP_201_CREATED,
+        )
 
 
 class ScheduleEntryDetailView(generics.RetrieveUpdateDestroyAPIView):

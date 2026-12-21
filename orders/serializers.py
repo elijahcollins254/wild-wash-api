@@ -1,7 +1,9 @@
 # orders/serializers.py
 from django.db.models import Q
+from django.utils import timezone
 from rest_framework import serializers
 from django.contrib.auth import get_user_model
+from zoneinfo import ZoneInfo
 from .models import (
     Order,
     OrderItem,
@@ -218,6 +220,44 @@ class ScheduleEntrySerializer(serializers.ModelSerializer):
             instance.location_request_token_hash = ''
             instance.location_request_expires_at = None
         return super().update(instance, validated_data)
+
+
+class PublicScheduleBookingSerializer(serializers.ModelSerializer):
+    customer = serializers.CharField(max_length=80)
+    phone = serializers.CharField(max_length=20)
+    source = serializers.ChoiceField(
+        choices=ScheduleEntry.SOURCE_CHOICES,
+        required=False,
+        allow_blank=True,
+        default='',
+    )
+    location = serializers.CharField(max_length=255, trim_whitespace=True)
+    location_latitude = serializers.FloatField(min_value=-90, max_value=90)
+    location_longitude = serializers.FloatField(min_value=-180, max_value=180)
+
+    class Meta:
+        model = ScheduleEntry
+        fields = [
+            'title',
+            'customer',
+            'source',
+            'phone',
+            'location',
+            'location_latitude',
+            'location_longitude',
+            'date',
+            'time',
+        ]
+
+    def validate(self, attrs):
+        nairobi_now = timezone.localtime(timezone.now(), ZoneInfo('Africa/Nairobi'))
+        booking_date = attrs['date']
+        booking_time = attrs['time']
+        if booking_date < nairobi_now.date():
+            raise serializers.ValidationError({'date': 'Choose today or a future date.'})
+        if booking_date == nairobi_now.date() and booking_time <= nairobi_now.time().replace(second=0, microsecond=0):
+            raise serializers.ValidationError({'time': 'Choose a future time in East Africa time.'})
+        return attrs
 
 
 class StaffScheduleEntrySerializer(serializers.ModelSerializer):
