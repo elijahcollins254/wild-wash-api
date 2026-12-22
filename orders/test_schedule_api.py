@@ -15,6 +15,7 @@ from .schedule_reminders import (
     process_due_schedule_reminders,
     send_due_schedule_reminder,
 )
+from services.models import Service, ServiceCategory
 
 
 User = get_user_model()
@@ -84,6 +85,73 @@ class ScheduleEntryApiTests(APITestCase):
         response = self.client.delete(detail_url)
         self.assertEqual(response.status_code, 204)
         self.assertFalse(ScheduleEntry.objects.filter(pk=entry_id).exists())
+
+    @patch('orders.views.send_schedule_sms')
+    def test_new_rider_assignment_sends_order_details_and_pin_link(self, send_sms):
+        send_sms.return_value = {'status': 'success', 'message': 'sent'}
+        rider = User.objects.create_user(
+            username=f'schedule_rider_{uuid4().hex}',
+            password='testpass123',
+            role='rider',
+            phone='+254712345679',
+        )
+        category = ServiceCategory.objects.create(name='Laundry', slug=f'laundry-{uuid4().hex[:8]}')
+        service = Service.objects.create(name='Wash and fold', category=category, price='125.50')
+        entry = ScheduleEntry.objects.create(
+            title='Laundry pickup',
+            customer='Alex',
+            phone='+254712345678',
+            location='Westlands, Nairobi',
+            location_latitude=-1.2676,
+            location_longitude=36.8108,
+            date=timezone.localdate() + timedelta(days=2),
+            time='10:00',
+        )
+        entry.services.add(service)
+
+        self.client.force_authenticate(user=self.admin)
+        with override_settings(WILDWASH_FRONTEND_URL='https://wildwash.example'):
+            response = self.client.patch(
+                f'{self.list_url}{entry.pk}/',
+                {'assigned_staff': [rider.pk]},
+                format='json',
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['order_code'][:7], 'WW-LAU-')
+        self.assertEqual(response.data['services'], [service.pk])
+        self.assertEqual(str(response.data['estimated_total']), '125.50')
+        self.assertTrue(response.data['rider_sms_sent'])
+        send_sms.assert_called_once()
+        sms_phone, sms_body = send_sms.call_args.args
+        self.assertEqual(sms_phone, rider.phone)
+        self.assertIn('Laundry pickup', sms_body)
+        self.assertIn('Wash and fold (KES 125.50)', sms_body)
+        self.assertIn('Estimated total: KES 125.50', sms_body)
+        self.assertIn('Alex', sms_body)
+        self.assertIn('https://www.google.com/maps/search/?api=1&query=-1.2676,36.8108', sms_body)
+        self.assertIn(
+            f'https://wildwash.example/schedule/order/{entry.order_code}',
+            sms_body,
+        )
+
+        self.client.force_authenticate(user=rider)
+        detail_response = self.client.get(
+            f'{self.list_url}order/{entry.order_code}/',
+        )
+        self.assertEqual(detail_response.status_code, 200)
+        self.assertEqual(detail_response.data['order_code'], entry.order_code)
+        self.assertEqual(detail_response.data['service_details'][0]['name'], 'Wash and fold')
+
+        self.client.force_authenticate(user=self.admin)
+        later_response = self.client.patch(
+            f'{self.list_url}{entry.pk}/',
+            {'date': (entry.date + timedelta(days=1)).isoformat()},
+            format='json',
+        )
+        self.assertEqual(later_response.status_code, 200)
+        self.assertIsNone(later_response.data['rider_sms_sent'])
+        send_sms.assert_called_once()
 
     @patch('orders.views.send_schedule_sms')
     def test_customer_can_submit_a_public_booking_with_a_required_map_pin(self, send_sms):

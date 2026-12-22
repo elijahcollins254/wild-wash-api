@@ -554,6 +554,7 @@ class ScheduleEntry(models.Model):
         (1440, '24 hours before'),
     ]
 
+    order_code = models.CharField(max_length=32, unique=True, blank=True, default='')
     title = models.CharField(max_length=100)
     customer = models.CharField(max_length=80, blank=True, default='')
     source = models.CharField(max_length=20, choices=SOURCE_CHOICES, blank=True, default='')
@@ -614,6 +615,11 @@ class ScheduleEntry(models.Model):
         blank=True,
         related_name='schedule_entries',
     )
+    services = models.ManyToManyField(
+        Service,
+        blank=True,
+        related_name='schedule_entries',
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -621,8 +627,41 @@ class ScheduleEntry(models.Model):
         ordering = ['date', 'time', 'created_at']
         indexes = [models.Index(fields=['date', 'time'])]
 
+    @staticmethod
+    def service_type_code(service_or_title):
+        labels = []
+        if isinstance(service_or_title, Service):
+            labels.extend([
+                service_or_title.name,
+                service_or_title.category.name if service_or_title.category else '',
+                service_or_title.category_name or '',
+            ])
+        else:
+            labels.append(str(service_or_title or ''))
+
+        text = ' '.join(labels).casefold()
+        if any(value in text for value in ('fumigat', 'pest control')):
+            return 'FUM'
+        if any(value in text for value in ('laundry', 'launder', 'washing')):
+            return 'LAU'
+        if any(value in text for value in ('sofa', 'upholstery')):
+            return 'SOF'
+        return 'CAR'
+
+    @staticmethod
+    def generate_order_code(type_code):
+        while True:
+            code = f'WW-{type_code}-{secrets.token_hex(3).upper()}'
+            if not ScheduleEntry.objects.filter(order_code=code).exists():
+                return code
+
+    def save(self, *args, **kwargs):
+        if not self.order_code:
+            self.order_code = self.generate_order_code(self.service_type_code(self.title))
+        super().save(*args, **kwargs)
+
     def __str__(self):
-        return f'{self.title} ({self.date} {self.time})'
+        return f'{self.order_code}: {self.title} ({self.date} {self.time})'
 
 
 class ScheduleTeam(models.Model):

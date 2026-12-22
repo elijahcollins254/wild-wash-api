@@ -85,6 +85,14 @@ class ScheduleMessageTemplateSerializer(serializers.ModelSerializer):
 
 
 class ScheduleEntrySerializer(serializers.ModelSerializer):
+    services = serializers.PrimaryKeyRelatedField(
+        queryset=Service.objects.all(),
+        many=True,
+        required=False,
+    )
+    service_details = serializers.SerializerMethodField()
+    estimated_total = serializers.SerializerMethodField()
+    rider_sms_sent = serializers.SerializerMethodField()
     customer_rating = serializers.SerializerMethodField()
     assigned_staff = serializers.PrimaryKeyRelatedField(
         queryset=schedule_staff_queryset(),
@@ -115,6 +123,7 @@ class ScheduleEntrySerializer(serializers.ModelSerializer):
         model = ScheduleEntry
         fields = [
             'id',
+            'order_code',
             'title',
             'customer',
             'source',
@@ -142,12 +151,20 @@ class ScheduleEntrySerializer(serializers.ModelSerializer):
             'rating_template',
             'assigned_staff',
             'assigned_teams',
+            'services',
+            'service_details',
+            'estimated_total',
+            'rider_sms_sent',
             'created_by',
             'created_at',
             'updated_at',
         ]
         read_only_fields = [
             'id',
+            'order_code',
+            'service_details',
+            'estimated_total',
+            'rider_sms_sent',
             'location_latitude',
             'location_longitude',
             'location_confirmed_at',
@@ -177,6 +194,34 @@ class ScheduleEntrySerializer(serializers.ModelSerializer):
             'created_at': review.created_at,
             'updated_at': review.updated_at,
         }
+
+    def get_service_details(self, obj):
+        return [
+            {
+                'id': service.id,
+                'name': service.name,
+                'price': service.price,
+            }
+            for service in obj.services.all()
+        ]
+
+    def get_estimated_total(self, obj):
+        return sum((service.price for service in obj.services.all()), Decimal('0.00'))
+
+    def get_rider_sms_sent(self, obj):
+        return getattr(obj, '_rider_sms_sent', None)
+
+    def create(self, validated_data):
+        services = validated_data.pop('services', [])
+        type_code = (
+            ScheduleEntry.service_type_code(services[0])
+            if services
+            else ScheduleEntry.service_type_code(validated_data.get('title'))
+        )
+        validated_data['order_code'] = ScheduleEntry.generate_order_code(type_code)
+        entry = super().create(validated_data)
+        entry.services.set(services)
+        return entry
 
     def validate(self, attrs):
         phone = attrs.get('phone', getattr(self.instance, 'phone', ''))
@@ -269,10 +314,14 @@ class PublicScheduleBookingSerializer(serializers.ModelSerializer):
 
 
 class StaffScheduleEntrySerializer(serializers.ModelSerializer):
+    service_details = serializers.SerializerMethodField()
+    estimated_total = serializers.SerializerMethodField()
+
     class Meta:
         model = ScheduleEntry
         fields = [
             'id',
+            'order_code',
             'title',
             'customer',
             'source',
@@ -284,11 +333,27 @@ class StaffScheduleEntrySerializer(serializers.ModelSerializer):
             'location_longitude',
             'location_confirmed_at',
             'reference',
+            'services',
+            'service_details',
+            'estimated_total',
             'date',
             'time',
             'completed',
         ]
         read_only_fields = fields
+
+    def get_service_details(self, obj):
+        return [
+            {
+                'id': service.id,
+                'name': service.name,
+                'price': service.price,
+            }
+            for service in obj.services.all()
+        ]
+
+    def get_estimated_total(self, obj):
+        return sum((service.price for service in obj.services.all()), Decimal('0.00'))
 
 
 class ScheduleLocationConfirmationSerializer(serializers.Serializer):

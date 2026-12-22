@@ -10,6 +10,7 @@ from django.utils.dateparse import parse_date
 from django.utils import timezone
 from decimal import Decimal
 from datetime import datetime, timedelta
+from urllib.parse import quote
 from uuid import uuid4
 from rest_framework import generics, permissions, status
 from rest_framework.throttling import AnonRateThrottle
@@ -112,6 +113,7 @@ class ScheduleEntryListView(generics.ListCreateAPIView):
         queryset = ScheduleEntry.objects.select_related('created_by').prefetch_related(
             'assigned_staff',
             'assigned_teams',
+            'services',
         )
         if is_schedule_admin(self.request.user):
             return queryset
@@ -126,7 +128,8 @@ class ScheduleEntryListView(generics.ListCreateAPIView):
         return StaffScheduleEntrySerializer
 
     def perform_create(self, serializer):
-        serializer.save(created_by=self.request.user)
+        entry = serializer.save(created_by=self.request.user)
+        entry._rider_sms_sent = notify_newly_assigned_schedule_riders(entry, set())
 
 
 class ScheduleBookingThrottle(AnonRateThrottle):
@@ -167,7 +170,11 @@ class PublicScheduleBookingView(APIView):
 
 
 class ScheduleEntryDetailView(generics.RetrieveUpdateDestroyAPIView):
-    queryset = ScheduleEntry.objects.all()
+    queryset = ScheduleEntry.objects.prefetch_related(
+        'assigned_staff',
+        'assigned_teams__members',
+        'services',
+    )
     serializer_class = ScheduleEntrySerializer
     permission_classes = [IsScheduleAdminOrAssignedStaff]
 
@@ -186,11 +193,108 @@ class ScheduleEntryDetailView(generics.RetrieveUpdateDestroyAPIView):
         return StaffScheduleEntrySerializer
 
     def perform_update(self, serializer):
+        previous_rider_ids = get_assigned_schedule_rider_ids(serializer.instance)
         was_completed = serializer.instance.completed
         entry = serializer.save()
+        entry._rider_sms_sent = notify_newly_assigned_schedule_riders(entry, previous_rider_ids)
         if not was_completed and entry.completed:
             send_schedule_rating_invitation(entry)
             entry.refresh_from_db()
+
+
+def get_assigned_schedule_rider_ids(entry):
+    assigned_user_ids = set(entry.assigned_staff.values_list('id', flat=True))
+    assigned_user_ids.update(
+        User.objects.filter(schedule_teams__schedule_entries=entry)
+        .values_list('id', flat=True)
+    )
+    return set(
+        User.objects.filter(
+            id__in=assigned_user_ids,
+            is_active=True,
+        ).filter(
+            Q(role='rider') | Q(role_grants__role='rider')
+        ).values_list('id', flat=True)
+    )
+
+
+def notify_newly_assigned_schedule_riders(entry, previous_rider_ids):
+    new_riders = User.objects.filter(
+        id__in=get_assigned_schedule_rider_ids(entry) - previous_rider_ids,
+    )
+    if not new_riders.exists():
+        return None
+
+    frontend_url = getattr(
+        settings,
+        'WILDWASH_FRONTEND_URL',
+        'https://www.wildwash.co.ke',
+    ).rstrip('/')
+    order_url = f'{frontend_url}/schedule/order/{quote(entry.order_code)}'
+    if entry.location_latitude is not None and entry.location_longitude is not None:
+        location_link = (
+            'https://www.google.com/maps/search/?api=1&query='
+            f'{entry.location_latitude},{entry.location_longitude}'
+        )
+    elif entry.location or entry.building or entry.street:
+        address = entry.location or ', '.join(
+            value for value in (entry.building, entry.street) if value
+        )
+        location_link = f'https://www.google.com/maps/search/?api=1&query={quote(address)}'
+    else:
+        location_link = 'Location pin not available.'
+
+    date_text = f'{entry.date:%A}, {entry.date.day} {entry.date:%B} {entry.date.year}'
+    time_text = entry.time.strftime('%I:%M %p').lstrip('0')
+    services = list(entry.services.all())
+    services_text = ', '.join(
+        f'{service.name} (KES {service.price:.2f})'
+        for service in services
+    ) or entry.title
+    estimated_total = sum((service.price for service in services), Decimal('0.00'))
+    message = (
+        f'WildWash order {entry.order_code}: {entry.title}. '
+        f'Services: {services_text}. Estimated total: KES {estimated_total:.2f}. '
+        f'Customer: {entry.customer or "Not provided"} ({entry.phone or "No customer phone"}). '
+        f'Scheduled: {date_text} at {time_text}. '
+        f'Location: {location_link} '
+        f'Order details: {order_url}'
+    )
+
+    sms_sent = True
+    for rider in new_riders:
+        if not rider.phone:
+            logger.error(
+                'Cannot notify rider %s for schedule order %s: no phone number is set.',
+                rider.pk,
+                entry.order_code,
+            )
+            sms_sent = False
+            continue
+        try:
+            result = send_schedule_sms(rider.phone, message)
+        except Exception:
+            logger.exception(
+                'Unable to send schedule order assignment SMS to rider %s for order %s.',
+                rider.pk,
+                entry.order_code,
+            )
+            sms_sent = False
+            continue
+        if not result or result.get('status') != 'success':
+            logger.error(
+                'Schedule order assignment SMS failed for rider %s and order %s: %s',
+                rider.pk,
+                entry.order_code,
+                result.get('message', 'No response from SMS service') if result else 'No response from SMS service',
+            )
+            sms_sent = False
+    return sms_sent
+
+
+class ScheduleEntryByCodeView(ScheduleEntryDetailView):
+    def get_queryset(self):
+        return super().get_queryset().filter(order_code=self.kwargs['order_code'])
 
 
 class ScheduleAssigneeListView(APIView):
