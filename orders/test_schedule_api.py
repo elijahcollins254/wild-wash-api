@@ -58,6 +58,7 @@ class ScheduleEntryApiTests(APITestCase):
 
         self.assertEqual(response.status_code, 201)
         entry_id = response.data['id']
+        self.assertRegex(response.data['order_code'], r'^WW-LAU-[A-F0-9]{6}$')
         self.assertEqual(response.data['phone'], '+254712345678')
         self.assertEqual(response.data['source'], 'tiktok')
         self.assertEqual(response.data['location'], 'Westlands, Nairobi')

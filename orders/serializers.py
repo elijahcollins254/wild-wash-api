@@ -218,7 +218,8 @@ class ScheduleEntrySerializer(serializers.ModelSerializer):
             if services
             else ScheduleEntry.service_type_code(validated_data.get('title'))
         )
-        validated_data['order_code'] = ScheduleEntry.generate_order_code(type_code)
+        if not validated_data.get('order_code'):
+            validated_data['order_code'] = ScheduleEntry.generate_order_code(type_code)
         entry = super().create(validated_data)
         entry.services.set(services)
         return entry

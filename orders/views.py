@@ -128,7 +128,16 @@ class ScheduleEntryListView(generics.ListCreateAPIView):
         return StaffScheduleEntrySerializer
 
     def perform_create(self, serializer):
-        entry = serializer.save(created_by=self.request.user)
+        services = serializer.validated_data.get('services', [])
+        type_code = (
+            ScheduleEntry.service_type_code(services[0])
+            if services
+            else ScheduleEntry.service_type_code(serializer.validated_data.get('title'))
+        )
+        entry = serializer.save(
+            created_by=self.request.user,
+            order_code=ScheduleEntry.generate_order_code(type_code),
+        )
         entry._rider_sms_sent = notify_newly_assigned_schedule_riders(entry, set())
 
 
