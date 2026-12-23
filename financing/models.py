@@ -279,3 +279,54 @@ class Investment(models.Model):
     
     def __str__(self):
         return f"Investment {self.id} - {self.user.username} - {self.plan_type} - KSh {self.amount}"
+
+
+class BalanceSheetReport(models.Model):
+    as_of_date = models.DateField(unique=True)
+    notes = models.TextField(blank=True, default='')
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='balance_sheet_reports',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-as_of_date', '-created_at']
+
+    def __str__(self):
+        return f'Balance sheet as of {self.as_of_date}'
+
+
+class BalanceSheetItem(models.Model):
+    ASSET = 'asset'
+    LIABILITY = 'liability'
+    EQUITY = 'equity'
+    SIDE_CHOICES = [
+        (ASSET, 'Assets'),
+        (LIABILITY, 'Liabilities'),
+        (EQUITY, 'Equity'),
+    ]
+
+    report = models.ForeignKey(
+        BalanceSheetReport,
+        on_delete=models.CASCADE,
+        related_name='items',
+    )
+    side = models.CharField(max_length=12, choices=SIDE_CHOICES)
+    group = models.CharField(max_length=100, blank=True, default='')
+    name = models.CharField(max_length=150)
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    notes = models.CharField(max_length=255, blank=True, default='')
+    position = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['side', 'position', 'id']
+
+    def __str__(self):
+        return f'{self.get_side_display()}: {self.name} ({self.amount})'

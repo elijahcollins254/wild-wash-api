@@ -1,11 +1,20 @@
 # financing/views.py
-from rest_framework import viewsets, status, filters
+from rest_framework import generics, viewsets, status, filters
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated, IsAdminUser
+from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.db.models import Q
-from .models import LoanApplication, LoanCollateral, LoanGuarantor, LoanRepayment, Investment
+from .models import (
+    BalanceSheetItem,
+    BalanceSheetReport,
+    LoanApplication,
+    LoanCollateral,
+    LoanGuarantor,
+    LoanRepayment,
+    Investment,
+)
 from .serializers import (
     LoanApplicationDetailSerializer,
     LoanApplicationListSerializer,
@@ -15,8 +24,47 @@ from .serializers import (
     LoanRepaymentSerializer,
     InvestmentListSerializer,
     InvestmentDetailSerializer,
-    CreateInvestmentSerializer
+    CreateInvestmentSerializer,
+    BalanceSheetItemSerializer,
+    BalanceSheetReportSerializer,
 )
+
+
+class BalanceSheetReportListCreateView(generics.ListCreateAPIView):
+    queryset = BalanceSheetReport.objects.all()
+    serializer_class = BalanceSheetReportSerializer
+    permission_classes = [IsAdminUser]
+    pagination_class = None
+
+    def perform_create(self, serializer):
+        serializer.save(created_by=self.request.user)
+
+
+class BalanceSheetReportDetailView(generics.RetrieveUpdateDestroyAPIView):
+    queryset = BalanceSheetReport.objects.all()
+    serializer_class = BalanceSheetReportSerializer
+    permission_classes = [IsAdminUser]
+
+
+class BalanceSheetItemListCreateView(generics.ListCreateAPIView):
+    serializer_class = BalanceSheetItemSerializer
+    permission_classes = [IsAdminUser]
+    pagination_class = None
+
+    def get_report(self):
+        return get_object_or_404(BalanceSheetReport, pk=self.kwargs['report_id'])
+
+    def get_queryset(self):
+        return BalanceSheetItem.objects.filter(report_id=self.kwargs['report_id'])
+
+    def perform_create(self, serializer):
+        serializer.save(report=self.get_report())
+
+
+class BalanceSheetItemDetailView(generics.RetrieveUpdateDestroyAPIView):
+    queryset = BalanceSheetItem.objects.all()
+    serializer_class = BalanceSheetItemSerializer
+    permission_classes = [IsAdminUser]
 
 
 class LoanApplicationViewSet(viewsets.ModelViewSet):

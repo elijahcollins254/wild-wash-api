@@ -1,6 +1,32 @@
 # financing/admin.py
 from django.contrib import admin
-from .models import LoanApplication, LoanCollateral, LoanGuarantor, LoanRepayment
+from .models import (
+    BalanceSheetItem,
+    BalanceSheetReport,
+    LoanApplication,
+    LoanCollateral,
+    LoanGuarantor,
+    LoanRepayment,
+)
+
+
+class BalanceSheetItemInline(admin.TabularInline):
+    model = BalanceSheetItem
+    extra = 0
+
+
+@admin.register(BalanceSheetReport)
+class BalanceSheetReportAdmin(admin.ModelAdmin):
+    list_display = ('as_of_date', 'created_by', 'updated_at')
+    list_filter = ('as_of_date',)
+    inlines = [BalanceSheetItemInline]
+
+
+@admin.register(BalanceSheetItem)
+class BalanceSheetItemAdmin(admin.ModelAdmin):
+    list_display = ('name', 'side', 'group', 'amount', 'report')
+    list_filter = ('side', 'group', 'report__as_of_date')
+    search_fields = ('name', 'group', 'notes')
 
 
 @admin.register(LoanApplication)

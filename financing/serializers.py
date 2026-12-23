@@ -1,8 +1,17 @@
 # financing/serializers.py
 from rest_framework import serializers
 from decimal import Decimal
-from .models import LoanApplication, LoanCollateral, LoanGuarantor, LoanRepayment, Investment
+from .models import (
+    BalanceSheetItem,
+    BalanceSheetReport,
+    LoanApplication,
+    LoanCollateral,
+    LoanGuarantor,
+    LoanRepayment,
+    Investment,
+)
 from orders.models import Order
+from django.db.models import Sum
 
 
 class LoanCollateralSerializer(serializers.ModelSerializer):
@@ -24,6 +33,84 @@ class LoanRepaymentSerializer(serializers.ModelSerializer):
         model = LoanRepayment
         fields = ['id', 'amount', 'status', 'payment_method', 'transaction_id', 'created_at', 'completed_at']
         read_only_fields = ['id', 'created_at', 'completed_at']
+
+
+class BalanceSheetItemSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = BalanceSheetItem
+        fields = [
+            'id',
+            'report',
+            'side',
+            'group',
+            'name',
+            'amount',
+            'notes',
+            'position',
+            'created_at',
+            'updated_at',
+        ]
+        read_only_fields = ['id', 'report', 'created_at', 'updated_at']
+
+    def validate_name(self, value):
+        if not value.strip():
+            raise serializers.ValidationError('Enter an account or item name.')
+        return value.strip()
+
+
+class BalanceSheetReportSerializer(serializers.ModelSerializer):
+    assets_total = serializers.SerializerMethodField()
+    liabilities_total = serializers.SerializerMethodField()
+    equity_total = serializers.SerializerMethodField()
+    liabilities_and_equity = serializers.SerializerMethodField()
+    is_balanced = serializers.SerializerMethodField()
+
+    class Meta:
+        model = BalanceSheetReport
+        fields = [
+            'id',
+            'as_of_date',
+            'notes',
+            'assets_total',
+            'liabilities_total',
+            'equity_total',
+            'liabilities_and_equity',
+            'is_balanced',
+            'created_at',
+            'updated_at',
+        ]
+        read_only_fields = [
+            'id',
+            'assets_total',
+            'liabilities_total',
+            'equity_total',
+            'liabilities_and_equity',
+            'is_balanced',
+            'created_at',
+            'updated_at',
+        ]
+
+    def _total(self, report, side):
+        result = report.items.filter(side=side).aggregate(total=Sum('amount'))
+        return result['total'] or Decimal('0.00')
+
+    def get_assets_total(self, report):
+        return self._total(report, BalanceSheetItem.ASSET)
+
+    def get_liabilities_total(self, report):
+        return self._total(report, BalanceSheetItem.LIABILITY)
+
+    def get_equity_total(self, report):
+        return self._total(report, BalanceSheetItem.EQUITY)
+
+    def get_liabilities_and_equity(self, report):
+        return self._total(report, BalanceSheetItem.LIABILITY) + self._total(
+            report,
+            BalanceSheetItem.EQUITY,
+        )
+
+    def get_is_balanced(self, report):
+        return self.get_assets_total(report) == self.get_liabilities_and_equity(report)
 
 
 class InvestmentListSerializer(serializers.ModelSerializer):
