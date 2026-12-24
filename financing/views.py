@@ -9,6 +9,8 @@ from django.db.models import Q
 from .models import (
     BalanceSheetItem,
     BalanceSheetReport,
+    CompanyAsset,
+    ExpenseRecord,
     LoanApplication,
     LoanCollateral,
     LoanGuarantor,
@@ -27,7 +29,41 @@ from .serializers import (
     CreateInvestmentSerializer,
     BalanceSheetItemSerializer,
     BalanceSheetReportSerializer,
+    CompanyAssetSerializer,
+    ExpenseRecordSerializer,
 )
+
+
+class CompanyAssetListCreateView(generics.ListCreateAPIView):
+    queryset = CompanyAsset.objects.all()
+    serializer_class = CompanyAssetSerializer
+    permission_classes = [IsAdminUser]
+    pagination_class = None
+
+    def perform_create(self, serializer):
+        serializer.save(created_by=self.request.user)
+
+
+class CompanyAssetDetailView(generics.RetrieveUpdateDestroyAPIView):
+    queryset = CompanyAsset.objects.all()
+    serializer_class = CompanyAssetSerializer
+    permission_classes = [IsAdminUser]
+
+
+class ExpenseRecordListCreateView(generics.ListCreateAPIView):
+    queryset = ExpenseRecord.objects.all()
+    serializer_class = ExpenseRecordSerializer
+    permission_classes = [IsAdminUser]
+    pagination_class = None
+
+    def perform_create(self, serializer):
+        serializer.save(created_by=self.request.user)
+
+
+class ExpenseRecordDetailView(generics.RetrieveUpdateDestroyAPIView):
+    queryset = ExpenseRecord.objects.all()
+    serializer_class = ExpenseRecordSerializer
+    permission_classes = [IsAdminUser]
 
 
 class BalanceSheetReportListCreateView(generics.ListCreateAPIView):

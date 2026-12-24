@@ -716,6 +716,24 @@ class OrderItemSerializer(serializers.ModelSerializer):
         return float(obj.service.price) if obj.service.price else 0
 
 
+def laundry_location_address_for_order(order):
+    partner = order.washer
+    partner_address = (
+        (partner.pickup_address or '').strip()
+        or (partner.location or '').strip()
+    ) if partner else ''
+    partner_name = (partner.business_name or '').strip() if partner else ''
+    if partner_address:
+        return f'{partner_name} - {partner_address}' if partner_name else partner_address
+
+    location = order.service_location
+    if not location:
+        return None
+    location_name = ', '.join(filter(None, [location.name, location.region]))
+    location_description = (location.description or '').strip()
+    return f'{location_name} - {location_description}' if location_description else location_name
+
+
 class OrderListSerializer(serializers.ModelSerializer):
     package = serializers.SerializerMethodField()
     price_display = serializers.SerializerMethodField()
@@ -726,6 +744,7 @@ class OrderListSerializer(serializers.ModelSerializer):
     services_list = serializers.SerializerMethodField()
     user = serializers.SerializerMethodField()
     service_location = serializers.SerializerMethodField()
+    laundry_location_address = serializers.SerializerMethodField()
     rider = serializers.SerializerMethodField()
     pickup_rider = serializers.SerializerMethodField()
     delivery_rider = serializers.SerializerMethodField()
@@ -781,6 +800,9 @@ class OrderListSerializer(serializers.ModelSerializer):
             'id': obj.service_location.id,
             'name': obj.service_location.name,
         }
+
+    def get_laundry_location_address(self, obj):
+        return laundry_location_address_for_order(obj)
 
     def get_rider(self, obj):
         """Return rider info (backward compatibility - checks both pickup and delivery)"""
@@ -1026,6 +1048,7 @@ class OrderListSerializer(serializers.ModelSerializer):
             "service_name",
             "services_list",
             "service_location",
+            "laundry_location_address",
             "pickup_address",
             "dropoff_address",
             "requested_pickup_at",
@@ -1093,6 +1116,7 @@ class LaundryRiderOrderSerializer(serializers.ModelSerializer):
     service_name = serializers.CharField(source='service.name', read_only=True, allow_null=True)
     customer_name = serializers.SerializerMethodField()
     customer_phone = serializers.SerializerMethodField()
+    laundry_location_address = serializers.SerializerMethodField()
 
     class Meta:
         model = Order
@@ -1104,6 +1128,7 @@ class LaundryRiderOrderSerializer(serializers.ModelSerializer):
             'customer_name',
             'customer_phone',
             'service_name',
+            'laundry_location_address',
             'pickup_address',
             'dropoff_address',
             'items',
@@ -1123,6 +1148,9 @@ class LaundryRiderOrderSerializer(serializers.ModelSerializer):
         if obj.customer_phone:
             return obj.customer_phone
         return obj.user.phone if obj.user else ''
+
+    def get_laundry_location_address(self, obj):
+        return laundry_location_address_for_order(obj)
 
 
 class LaundryOrderUpdateSerializer(serializers.ModelSerializer):

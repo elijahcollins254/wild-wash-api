@@ -92,6 +92,7 @@ class LaundryOrderEndpointTests(DjangoTestCase):
 				password='testpass123',
 				role='washer',
 				service_location=self.location,
+				pickup_address='Partner shop, Market Street',
 			)
 			self.rider = User.objects.create_user(
 				username=f'laundry_rider_{suffix}',
@@ -317,8 +318,10 @@ class LaundryOrderEndpointTests(DjangoTestCase):
 		send_sms.assert_called_once()
 		self.assertEqual(send_sms.call_args.args[0], self.rider.phone)
 		self.assertIn('pickup job', send_sms.call_args.args[1])
-		self.assertIn('Customer pickup', send_sms.call_args.args[1])
-		self.assertIn('Customer delivery', send_sms.call_args.args[1])
+		self.assertIn(
+			'Route: Customer pickup to Partner shop, Market Street.',
+			send_sms.call_args.args[1],
+		)
 		self.assertTrue(
 			self.assigned_order.events.filter(
 				event_type='laundry_rider_sms_sent',
@@ -348,10 +351,18 @@ class LaundryOrderEndpointTests(DjangoTestCase):
 			)
 
 		self.assertEqual(response.status_code, 200, response.data)
+		self.assertIn(
+			'Route: Partner shop, Market Street to Customer delivery.',
+			send_sms.call_args.args[1],
+		)
 		self.assigned_order.refresh_from_db()
 		self.assertEqual(self.assigned_order.delivery_rider, self.rider)
 		self.assertEqual(self.assigned_order.status, 'assigned_delivery')
 		self.assertEqual(response.data['order']['delivery_rider']['id'], self.rider.id)
+		self.assertEqual(
+			response.data['order']['laundry_location_address'],
+			'Partner shop, Market Street',
+		)
 		self.assertTrue(
 			self.assigned_order.events.filter(
 				event_type='rider_assigned',

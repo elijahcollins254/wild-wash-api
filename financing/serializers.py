@@ -4,6 +4,8 @@ from decimal import Decimal
 from .models import (
     BalanceSheetItem,
     BalanceSheetReport,
+    CompanyAsset,
+    ExpenseRecord,
     LoanApplication,
     LoanCollateral,
     LoanGuarantor,
@@ -60,6 +62,7 @@ class BalanceSheetItemSerializer(serializers.ModelSerializer):
 
 class BalanceSheetReportSerializer(serializers.ModelSerializer):
     assets_total = serializers.SerializerMethodField()
+    inventory_assets_total = serializers.SerializerMethodField()
     liabilities_total = serializers.SerializerMethodField()
     equity_total = serializers.SerializerMethodField()
     liabilities_and_equity = serializers.SerializerMethodField()
@@ -72,6 +75,7 @@ class BalanceSheetReportSerializer(serializers.ModelSerializer):
             'as_of_date',
             'notes',
             'assets_total',
+            'inventory_assets_total',
             'liabilities_total',
             'equity_total',
             'liabilities_and_equity',
@@ -95,7 +99,11 @@ class BalanceSheetReportSerializer(serializers.ModelSerializer):
         return result['total'] or Decimal('0.00')
 
     def get_assets_total(self, report):
-        return self._total(report, BalanceSheetItem.ASSET)
+        return self._total(report, BalanceSheetItem.ASSET) + self.get_inventory_assets_total(report)
+
+    def get_inventory_assets_total(self, report):
+        result = CompanyAsset.objects.aggregate(total=Sum('value'))
+        return result['total'] or Decimal('0.00')
 
     def get_liabilities_total(self, report):
         return self._total(report, BalanceSheetItem.LIABILITY)
@@ -111,6 +119,74 @@ class BalanceSheetReportSerializer(serializers.ModelSerializer):
 
     def get_is_balanced(self, report):
         return self.get_assets_total(report) == self.get_liabilities_and_equity(report)
+
+
+class CompanyAssetSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = CompanyAsset
+        fields = [
+            'id',
+            'name',
+            'category',
+            'acquired_date',
+            'value',
+            'condition',
+            'notes',
+            'created_by',
+            'created_at',
+            'updated_at',
+        ]
+        read_only_fields = ['id', 'created_by', 'created_at', 'updated_at']
+
+    def validate_name(self, value):
+        if not value.strip():
+            raise serializers.ValidationError('Enter an asset name.')
+        return value.strip()
+
+    def validate_category(self, value):
+        if not value.strip():
+            raise serializers.ValidationError('Enter an asset category.')
+        return value.strip()
+
+    def validate_value(self, value):
+        if value <= 0:
+            raise serializers.ValidationError('Asset value must be greater than zero.')
+        return value
+
+
+class ExpenseRecordSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ExpenseRecord
+        fields = [
+            'id',
+            'expense_date',
+            'category',
+            'description',
+            'amount',
+            'vendor',
+            'payment_method',
+            'reference',
+            'notes',
+            'created_by',
+            'created_at',
+            'updated_at',
+        ]
+        read_only_fields = ['id', 'created_by', 'created_at', 'updated_at']
+
+    def validate_category(self, value):
+        if not value.strip():
+            raise serializers.ValidationError('Enter an expense category.')
+        return value.strip()
+
+    def validate_description(self, value):
+        if not value.strip():
+            raise serializers.ValidationError('Enter an expense description.')
+        return value.strip()
+
+    def validate_amount(self, value):
+        if value <= 0:
+            raise serializers.ValidationError('Amount must be greater than zero.')
+        return value
 
 
 class InvestmentListSerializer(serializers.ModelSerializer):

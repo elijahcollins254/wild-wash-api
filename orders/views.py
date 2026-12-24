@@ -33,6 +33,7 @@ from .serializers import (
     LaundryCashPaymentSerializer,
     LaundryOrderUpdateSerializer,
     LaundryRiderOrderSerializer,
+    laundry_location_address_for_order,
     OrderReviewSerializer,
     PublicScheduleBookingSerializer,
     ScheduleEntrySerializer,
@@ -595,7 +596,7 @@ def laundry_rider_orders(user):
         models.Q(pickup_rider=user)
         | models.Q(delivery_rider=user)
         | models.Q(rider=user)
-    ).select_related('user', 'service').order_by(
+    ).select_related('user', 'service', 'service_location', 'washer').order_by(
         models.Case(
             models.When(status__in=['delivered', 'cancelled'], then=1),
             default=0,
@@ -967,12 +968,16 @@ class LaundryOrderRiderSMSView(APIView):
             if order.user else ''
         ) or 'Customer'
         customer_phone = order.customer_phone or (order.user.phone if order.user else '')
-        address_label = 'Pickup' if task == 'pickup' else 'Delivery'
-        task_address = order.pickup_address if task == 'pickup' else order.dropoff_address
+        shop_address = (
+            laundry_location_address_for_order(order)
+            or 'Laundry location not assigned'
+        )
+        route_origin = order.pickup_address if task == 'pickup' else shop_address
+        route_destination = shop_address if task == 'pickup' else order.dropoff_address
         message_lines = [
             f'Wildwash {task} job: order {order.code}.',
-            f'{address_label} location: {task_address or "Not provided"}.',
-            f'Pickup: {order.pickup_address or "Not provided"}; delivery: {order.dropoff_address or "Not provided"}.',
+            f'Pickup location: {route_origin or "Not provided"}; delivery location: {route_destination or "Not provided"}.',
+            f'Route: {route_origin or "Not provided"} to {route_destination or "Not provided"}.',
             f'Customer: {customer_name}{f", {customer_phone}" if customer_phone else ""}.',
             f'Laundry: {order.quantity or order.items} items'
             f'{f", {order.service.name}" if order.service else ""}.',

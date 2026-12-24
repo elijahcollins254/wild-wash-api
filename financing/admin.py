@@ -3,11 +3,19 @@ from django.contrib import admin
 from .models import (
     BalanceSheetItem,
     BalanceSheetReport,
+    ExpenseRecord,
     LoanApplication,
     LoanCollateral,
     LoanGuarantor,
     LoanRepayment,
 )
+
+
+@admin.register(ExpenseRecord)
+class ExpenseRecordAdmin(admin.ModelAdmin):
+    list_display = ('expense_date', 'description', 'category', 'amount', 'vendor', 'created_by')
+    list_filter = ('category', 'expense_date', 'payment_method')
+    search_fields = ('description', 'vendor', 'reference', 'notes')
 
 
 class BalanceSheetItemInline(admin.TabularInline):
