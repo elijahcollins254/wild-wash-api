@@ -529,6 +529,16 @@ def partner_order_address(order):
 LAUNDRY_MANAGER_ROLES = {'admin', 'staff', 'washer', 'folder', 'fumigator'}
 
 
+def is_laundry_partner(user):
+    return bool(
+        user.is_authenticated
+        and not user.is_superuser
+        and not user.has_role('admin')
+        and not user.has_role('rider')
+        and (user.has_role('washer') or user.staff_type == 'washer')
+    )
+
+
 def is_laundry_manager(user):
     return bool(
         user.is_authenticated
@@ -548,7 +558,7 @@ def is_laundry_manager(user):
 
 def laundry_manager_orders(user):
     queryset = Order.objects.select_related(
-        'user', 'service', 'service_location', 'rider',
+        'user', 'service', 'service_location', 'rider', 'washer',
         'pickup_rider', 'delivery_rider', 'created_by',
     ).prefetch_related('services', 'order_items__service')
     queryset = queryset.order_by(
@@ -559,11 +569,25 @@ def laundry_manager_orders(user):
         ),
         'created_at',
     )
-    if user.is_superuser:
+    if user.is_superuser or user.has_role('admin'):
         return queryset
     if not user.service_location_id:
         return queryset.none()
     return queryset.filter(service_location_id=user.service_location_id)
+
+
+def laundry_partner_orders(user):
+    return Order.objects.filter(washer=user).select_related(
+        'user', 'service', 'service_location', 'rider', 'washer',
+        'pickup_rider', 'delivery_rider', 'created_by',
+    ).prefetch_related('services', 'order_items__service').order_by(
+        models.Case(
+            models.When(status__in=['delivered', 'cancelled'], then=1),
+            default=0,
+            output_field=models.IntegerField(),
+        ),
+        'created_at',
+    )
 
 
 def laundry_rider_orders(user):
@@ -582,7 +606,8 @@ def laundry_rider_orders(user):
 
 
 def laundry_order_for_manager(user, code):
-    return get_object_or_404(laundry_manager_orders(user), code=code)
+    queryset = laundry_partner_orders(user) if is_laundry_partner(user) else laundry_manager_orders(user)
+    return get_object_or_404(queryset, code=code)
 
 
 class LaundryAdminAnalyticsView(APIView):
@@ -721,12 +746,18 @@ class LaundryOrderListCreateView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request):
-        if is_laundry_manager(request.user):
+        if request.user.is_superuser or request.user.has_role('admin'):
             queryset = laundry_manager_orders(request.user)
             serializer_class = OrderListSerializer
         elif request.user.has_role('rider'):
             queryset = laundry_rider_orders(request.user)
             serializer_class = LaundryRiderOrderSerializer
+        elif is_laundry_partner(request.user):
+            queryset = laundry_partner_orders(request.user)
+            serializer_class = OrderListSerializer
+        elif is_laundry_manager(request.user):
+            queryset = laundry_manager_orders(request.user)
+            serializer_class = OrderListSerializer
         else:
             return Response(
                 {'detail': 'Laundry staff or rider access is required.'},
@@ -748,7 +779,7 @@ class LaundryOrderListCreateView(APIView):
         return paginator.get_paginated_response(serializer.data)
 
     def post(self, request):
-        if not is_laundry_manager(request.user):
+        if not is_laundry_manager(request.user) or is_laundry_partner(request.user):
             return Response(
                 {'detail': 'Only laundry staff can create orders.'},
                 status=status.HTTP_403_FORBIDDEN,
@@ -792,12 +823,18 @@ class LaundryOrderDetailView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request, code):
-        if is_laundry_manager(request.user):
+        if request.user.is_superuser or request.user.has_role('admin'):
             order = laundry_order_for_manager(request.user, code)
             serializer = OrderListSerializer(order, context={'request': request})
         elif request.user.has_role('rider'):
             order = get_object_or_404(laundry_rider_orders(request.user), code=code)
             serializer = LaundryRiderOrderSerializer(order)
+        elif is_laundry_partner(request.user):
+            order = get_object_or_404(laundry_partner_orders(request.user), code=code)
+            serializer = OrderListSerializer(order, context={'request': request})
+        elif is_laundry_manager(request.user):
+            order = laundry_order_for_manager(request.user, code)
+            serializer = OrderListSerializer(order, context={'request': request})
         else:
             return Response(
                 {'detail': 'Laundry staff or rider access is required.'},
@@ -813,6 +850,25 @@ class LaundryOrderDetailView(APIView):
             )
 
         order = laundry_order_for_manager(request.user, code)
+        if is_laundry_partner(request.user):
+            allowed_fields = {'items', 'description', 'status'}
+            unsupported_fields = set(request.data) - allowed_fields
+            if unsupported_fields:
+                return Response(
+                    {'detail': 'Partners may only update processing status, item count, and laundry notes.'},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            allowed_statuses = {'pending_assignment', 'in_progress', 'washed', 'folded', 'ready'}
+            requested_status = request.data.get('status')
+            if (
+                requested_status is not None
+                and requested_status != order.status
+                and requested_status not in allowed_statuses
+            ):
+                return Response(
+                    {'status': ['Partners may only update laundry processing statuses.']},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
         serializer = LaundryOrderUpdateSerializer(
             order,
             data=request.data,
@@ -834,7 +890,7 @@ class LaundryOrderRidersView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request):
-        if not is_laundry_manager(request.user):
+        if not is_laundry_manager(request.user) or is_laundry_partner(request.user):
             return Response(
                 {'detail': 'Only laundry staff can view riders for assignment.'},
                 status=status.HTTP_403_FORBIDDEN,
@@ -843,7 +899,7 @@ class LaundryOrderRidersView(APIView):
         riders = User.objects.filter(is_active=True).filter(
             Q(role='rider') | Q(role_grants__role='rider')
         ).distinct()
-        if not request.user.is_superuser:
+        if not (request.user.is_superuser or request.user.has_role('admin')):
             if not request.user.service_location_id:
                 return Response([])
             riders = riders.filter(service_location_id=request.user.service_location_id)
@@ -863,7 +919,7 @@ class LaundryOrderRiderSMSView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request, code):
-        if not is_laundry_manager(request.user):
+        if not is_laundry_manager(request.user) or is_laundry_partner(request.user):
             return Response(
                 {'detail': 'Only laundry staff can send rider SMS messages.'},
                 status=status.HTTP_403_FORBIDDEN,
@@ -891,7 +947,11 @@ class LaundryOrderRiderSMSView(APIView):
                 {'detail': 'The selected active rider was not found.'},
                 status=status.HTTP_404_NOT_FOUND,
             )
-        if not request.user.is_superuser and rider.service_location_id != order.service_location_id:
+        if (
+            not request.user.is_superuser
+            and not request.user.has_role('admin')
+            and rider.service_location_id != order.service_location_id
+        ):
             return Response(
                 {'detail': 'Choose a rider assigned to this laundry location.'},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -953,20 +1013,50 @@ class LaundryOrderRiderSMSView(APIView):
                 status=status.HTTP_502_BAD_GATEWAY,
             )
 
+        assignment_field = 'pickup_rider' if task == 'pickup' else 'delivery_rider'
+        previous_rider = getattr(order, assignment_field)
+        rider_changed = previous_rider != rider
+        changed_fields = []
+        if rider_changed:
+            setattr(order, assignment_field, rider)
+            changed_fields.append(assignment_field)
+        if task == 'pickup' and order.status in ('requested', 'pending_assignment'):
+            order.status = 'assigned_pickup'
+            changed_fields.append('status')
+        elif task == 'delivery' and order.status in ('ready', 'pending_delivery'):
+            order.status = 'assigned_delivery'
+            changed_fields.append('status')
+        if changed_fields:
+            order.save(update_fields=[*changed_fields, 'updated_at'])
+        if rider_changed:
+            OrderEvent.objects.create(
+                order=order,
+                actor=request.user,
+                event_type='rider_assigned',
+                data={
+                    'task': task,
+                    'old': previous_rider.username if previous_rider else None,
+                    'new': rider.username,
+                },
+            )
+
         OrderEvent.objects.create(
             order=order,
             actor=request.user,
             event_type='laundry_rider_sms_sent',
             data={'task': task, 'rider_id': rider.pk},
         )
-        return Response({'detail': 'SMS sent successfully.'})
+        return Response({
+            'detail': 'Rider assigned and SMS sent successfully.',
+            'order': OrderListSerializer(order, context={'request': request}).data,
+        })
 
 
 class LaundryOrderSendLinkView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request, code):
-        if not is_laundry_manager(request.user):
+        if not is_laundry_manager(request.user) or is_laundry_partner(request.user):
             return Response(
                 {'detail': 'Only laundry staff can send customer links.'},
                 status=status.HTTP_403_FORBIDDEN,
@@ -1052,7 +1142,7 @@ class LaundryOrderCashPaymentView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request, code):
-        if not is_laundry_manager(request.user):
+        if not is_laundry_manager(request.user) or is_laundry_partner(request.user):
             return Response(
                 {'detail': 'Only laundry staff can record cash payments.'},
                 status=status.HTTP_403_FORBIDDEN,

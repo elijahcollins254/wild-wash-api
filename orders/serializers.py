@@ -647,6 +647,10 @@ class OrderCreateSerializer(serializers.ModelSerializer):
         # If no services in list but single service provided, use that
         if not services and 'service' in validated_data and order_type != "manual":
             services = [validated_data['service']]
+
+        if order_type == "partner" and user and getattr(user, "is_authenticated", False):
+            validated_data['washer'] = user
+            created_by_user = user
         
         # Track created_by for manual orders
         if created_by_user:

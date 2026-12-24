@@ -83,6 +83,13 @@ class LaundryOrderEndpointTests(DjangoTestCase):
 			self.manager = User.objects.create_user(
 				username=f'laundry_manager_{suffix}',
 				password='testpass123',
+				role='staff',
+				is_staff=True,
+				service_location=self.location,
+			)
+			self.partner = User.objects.create_user(
+				username=f'laundry_partner_{suffix}',
+				password='testpass123',
 				role='washer',
 				service_location=self.location,
 			)
@@ -104,6 +111,7 @@ class LaundryOrderEndpointTests(DjangoTestCase):
 			customer_name='Laundry Customer',
 			customer_phone='+254700000000',
 			service_location=self.location,
+			washer=self.partner,
 			pickup_address='Customer pickup',
 			dropoff_address='Customer delivery',
 		)
@@ -197,6 +205,58 @@ class LaundryOrderEndpointTests(DjangoTestCase):
 		self.assertNotIn('price', order_data)
 		self.assertNotIn('payment_summary', order_data)
 
+	def test_partner_only_sees_and_updates_its_assigned_orders(self):
+		unassigned_order = Order.objects.create(
+			code=f'WW-LU-{uuid4().hex[:16]}',
+			user=self.customer,
+			service_location=self.location,
+			pickup_address='Unassigned pickup',
+			dropoff_address='Unassigned delivery',
+		)
+		partner_client = APIClient()
+		partner_client.force_authenticate(user=self.partner)
+
+		response = partner_client.get('/orders/laundry/')
+		other_order_response = partner_client.get(
+			f'/orders/laundry/{unassigned_order.code}/'
+		)
+		update_response = partner_client.patch(
+			f'/orders/laundry/{self.assigned_order.code}/',
+			{'status': 'in_progress', 'description': 'Sorted for washing'},
+			format='json',
+		)
+		restricted_update_response = partner_client.patch(
+			f'/orders/laundry/{self.assigned_order.code}/',
+			{'price': '1.00'},
+			format='json',
+		)
+
+		self.assertEqual(response.status_code, 200)
+		self.assertEqual(response.data['count'], 1)
+		self.assertEqual(response.data['results'][0]['code'], self.assigned_order.code)
+		self.assertEqual(other_order_response.status_code, 404)
+		self.assertEqual(update_response.status_code, 200, update_response.data)
+		self.assertEqual(restricted_update_response.status_code, 403)
+		self.assigned_order.refresh_from_db()
+		self.assertEqual(self.assigned_order.status, 'in_progress')
+		self.assertEqual(self.assigned_order.description, 'Sorted for washing')
+
+	def test_admin_laundry_queue_includes_orders_from_all_locations(self):
+		with patch('django.db.transaction.on_commit'):
+			admin = User.objects.create_user(
+				username=f'laundry_queue_admin_{uuid4().hex}',
+				password='testpass123',
+				role='admin',
+				is_staff=True,
+			)
+		admin_client = APIClient()
+		admin_client.force_authenticate(user=admin)
+
+		response = admin_client.get('/orders/laundry/')
+
+		self.assertEqual(response.status_code, 200, response.data)
+		self.assertEqual(response.data['count'], 2)
+
 	def test_rider_cannot_create_or_update_orders(self):
 		create_response = self.rider_client.post('/orders/laundry/', {
 			'customer_name': 'New Customer',
@@ -264,6 +324,39 @@ class LaundryOrderEndpointTests(DjangoTestCase):
 				event_type='laundry_rider_sms_sent',
 				data__task='pickup',
 				data__rider_id=self.rider.id,
+			).exists()
+		)
+		self.assigned_order.refresh_from_db()
+		self.assertEqual(self.assigned_order.pickup_rider, self.rider)
+		self.assertEqual(self.assigned_order.status, 'assigned_pickup')
+
+	def test_staff_can_assign_delivery_rider_and_promote_ready_order(self):
+		self.assigned_order.status = 'ready'
+		self.assigned_order.delivery_rider = None
+		self.assigned_order.save(update_fields=['status', 'delivery_rider'])
+		send_sms = Mock(return_value={'status': 'success', 'message': 'sent'})
+		sms_service_stub = SimpleNamespace(
+			AfricasTalkingSMSService=Mock(
+				return_value=SimpleNamespace(send_sms=send_sms)
+			)
+		)
+		with patch.dict('sys.modules', {'services.sms_service': sms_service_stub}):
+			response = self.manager_client.post(
+				f'/orders/laundry/{self.assigned_order.code}/send-rider-sms/',
+				{'rider_id': self.rider.id, 'task': 'delivery'},
+				format='json',
+			)
+
+		self.assertEqual(response.status_code, 200, response.data)
+		self.assigned_order.refresh_from_db()
+		self.assertEqual(self.assigned_order.delivery_rider, self.rider)
+		self.assertEqual(self.assigned_order.status, 'assigned_delivery')
+		self.assertEqual(response.data['order']['delivery_rider']['id'], self.rider.id)
+		self.assertTrue(
+			self.assigned_order.events.filter(
+				event_type='rider_assigned',
+				data__task='delivery',
+				data__new=self.rider.username,
 			).exists()
 		)
 
