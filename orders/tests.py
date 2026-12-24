@@ -821,6 +821,28 @@ class PartnerOrderOnboardingTests(DjangoTestCase):
 		self.assertEqual(response.data['service_location'], self.location.name)
 		self.assertNotIn('pickup_address', response.data)
 
+	def test_order_tracking_requires_owner_and_returns_normal_order_details(self):
+		customer = User.objects.create_user(
+			username=f'tracking_customer_{uuid4().hex}',
+			password='testpass123',
+		)
+		order = Order.objects.create(
+			code=f'WW-TRACK-{uuid4().hex[:16]}',
+			user=customer,
+			service_location=self.location,
+			pickup_address='Customer address',
+			dropoff_address='Laundry address',
+		)
+
+		anonymous_response = self.client.get(f'/orders/{order.code}/track/')
+		self.client.force_authenticate(user=customer)
+		owner_response = self.client.get(f'/orders/{order.code}/track/')
+
+		self.assertEqual(anonymous_response.status_code, 404)
+		self.assertEqual(owner_response.status_code, 200)
+		self.assertEqual(owner_response.data['code'], order.code)
+		self.assertEqual(owner_response.data['service_location']['name'], self.location.name)
+
 	def test_guest_can_check_partner_payment_status(self):
 		order = Order.objects.create(
 			code=f'WW-STATUS-{uuid4().hex[:16]}',

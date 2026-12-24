@@ -1478,13 +1478,21 @@ class PartnerCreateOrderView(APIView):
 
 
 class PartnerOrderTrackingView(APIView):
-    """Expose only the minimum tracking details for a partner order's code link."""
+    """Expose partner tracking publicly and regular orders to their authenticated owner."""
     permission_classes = [permissions.AllowAny]
 
     def get(self, request, code):
-        order = Order.objects.filter(code=code, order_type='partner').prefetch_related('services').first()
+        order = Order.objects.filter(code=code).select_related(
+            'user', 'service', 'service_location', 'rider',
+            'pickup_rider', 'delivery_rider', 'created_by',
+        ).prefetch_related('services', 'order_items__service').first()
         if not order:
             return Response({'detail': 'Order not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+        if order.order_type != 'partner':
+            if not request.user.is_authenticated or order.user_id != request.user.id:
+                return Response({'detail': 'Order not found.'}, status=status.HTTP_404_NOT_FOUND)
+            return Response(OrderListSerializer(order, context={'request': request}).data)
 
         return Response({
             'code': order.code,
