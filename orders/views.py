@@ -975,16 +975,15 @@ class LaundryOrderRiderSMSView(APIView):
         route_origin = order.pickup_address if task == 'pickup' else shop_address
         route_destination = shop_address if task == 'pickup' else order.dropoff_address
         message_lines = [
-            f'Wildwash {task} job: order {order.code}.',
-            f'Pickup location: {route_origin or "Not provided"}; delivery location: {route_destination or "Not provided"}.',
-            f'Route: {route_origin or "Not provided"} to {route_destination or "Not provided"}.',
-            f'Customer: {customer_name}{f", {customer_phone}" if customer_phone else ""}.',
-            f'Laundry: {order.quantity or order.items} items'
-            f'{f", {order.service.name}" if order.service else ""}.',
+            f'Wildwash {task.title()} · {order.code}',
+            f'From: {route_origin or "Not provided"}',
+            f'To: {route_destination or "Not provided"}',
+            f'Customer: {customer_name}{f" · {customer_phone}" if customer_phone else ""}',
+            f'Items: {order.quantity or order.items}',
         ]
         if order.description:
             message_lines.append(f'Notes: {order.description}')
-        message = ' '.join(message_lines)
+        message = '\n'.join(message_lines)
 
         try:
             from services.sms_service import AfricasTalkingSMSService

@@ -317,9 +317,12 @@ class LaundryOrderEndpointTests(DjangoTestCase):
 		self.assertEqual(response.status_code, 200, response.data)
 		send_sms.assert_called_once()
 		self.assertEqual(send_sms.call_args.args[0], self.rider.phone)
-		self.assertIn('pickup job', send_sms.call_args.args[1])
 		self.assertIn(
-			'Route: Customer pickup to Partner shop, Market Street.',
+			'From: Customer pickup',
+			send_sms.call_args.args[1],
+		)
+		self.assertIn(
+			'To: Partner shop, Market Street',
 			send_sms.call_args.args[1],
 		)
 		self.assertTrue(
@@ -352,7 +355,11 @@ class LaundryOrderEndpointTests(DjangoTestCase):
 
 		self.assertEqual(response.status_code, 200, response.data)
 		self.assertIn(
-			'Route: Partner shop, Market Street to Customer delivery.',
+			'From: Partner shop, Market Street',
+			send_sms.call_args.args[1],
+		)
+		self.assertIn(
+			'To: Customer delivery',
 			send_sms.call_args.args[1],
 		)
 		self.assigned_order.refresh_from_db()
