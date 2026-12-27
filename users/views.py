@@ -28,6 +28,7 @@ from .serializers import CartAddEventsRequestSerializer, DataDeletionRequestSeri
 from .permissions import LocationBasedPermission
 from .events import trusted_user_count_stream
 from .partner_applications import approve_partner_application
+from notifications.models import PushDevice
 from services.models import Service
 
 from http.client import HTTPException
@@ -423,6 +424,23 @@ class LoginView(APIView):
             'token': token.key, 
             'user': UserSerializer(user).data
         })
+
+
+class LogoutAllDevicesView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request):
+        with transaction.atomic():
+            Token.objects.filter(user=request.user).delete()
+            PushDevice.objects.filter(user=request.user, is_active=True).update(is_active=False)
+            log_activity(
+                user=request.user,
+                action='logout',
+                description='User logged out of all devices',
+                request=request,
+            )
+
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class ChangePasswordView(APIView):

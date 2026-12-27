@@ -5,7 +5,7 @@
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 from .views import (
-    UserViewSet, LoginView, ChangePasswordView, 
+    UserViewSet, LoginView, LogoutAllDevicesView, ChangePasswordView,
     get_csrf, RegisterView, UserProfileView, ProfileSetupView,
     CartAddEventsView,
     PublicUserCountView, PublicUserCountEventsView,
@@ -31,6 +31,7 @@ urlpatterns = [
     path('cart-add-events/', CartAddEventsView.as_view(), name='cart-add-events'),
     path('deletion-requests/', DataDeletionRequestView.as_view(), name='deletion-request-create'),
     path('login/', LoginView.as_view(), name='login'),
+    path('logout-all/', LogoutAllDevicesView.as_view(), name='logout-all'),
     path('google-auth/mobile/', MobileGoogleAuthView.as_view(), name='google-auth-mobile'),
     path('staff/login/', StaffLoginView.as_view(), name='staff-login'),
     path('admin/login/', AdminLoginView.as_view(), name='admin-login'),

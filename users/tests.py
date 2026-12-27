@@ -1,5 +1,6 @@
 import io
 import tempfile
+from types import ModuleType
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
 from django.test import TestCase
@@ -13,6 +14,7 @@ from unittest.mock import patch
 from rest_framework.test import APIClient, APITestCase
 from rest_framework import status
 from rest_framework.reverse import reverse
+from rest_framework.authtoken.models import Token
 from django.test import override_settings
 from orders.models import Order, OrderReview
 
@@ -21,11 +23,13 @@ from .models import (
 	DataDeletionRequest,
 	KycSubmission,
 	PartnerApplication,
+	ActivityLog,
 	UserRoleGrant,
 )
 from services.models import Service, ServiceCategory
 from .events import USER_COUNT_GROUP
 from .storage import kyc_storage
+from notifications.models import PushDevice
 
 
 User = get_user_model()
@@ -36,6 +40,72 @@ def id_image_upload(name="id.jpg", image_format="JPEG"):
 	Image.new("RGB", (4, 4), (32, 64, 96)).save(buffer, format=image_format)
 	mime_type = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp", "BMP": "image/bmp"}[image_format]
 	return SimpleUploadedFile(name, buffer.getvalue(), content_type=mime_type)
+
+
+class LogoutAllDevicesApiTests(APITestCase):
+	def setUp(self):
+		original_on_commit = transaction.on_commit
+		on_commit_patcher = patch(
+			"django.db.transaction.on_commit",
+			side_effect=lambda callback, using=None, robust=False: original_on_commit(
+				callback,
+				using=using,
+			),
+		)
+		on_commit_patcher.start()
+		self.addCleanup(on_commit_patcher.stop)
+		self.user = User.objects.create_user(username='logout_all_user', password='StrongPass123')
+		self.token = Token.objects.create(user=self.user)
+		self.url = reverse('logout-all')
+		self.api_client = APIClient()
+		self.api_client.credentials(HTTP_AUTHORIZATION=f'Token {self.token.key}')
+
+	def test_logout_all_revokes_the_api_token_and_push_devices(self):
+		push_device = PushDevice.objects.create(
+			user=self.user,
+			token='ExpoPushToken[logout_all_test_device]',
+			platform='android',
+		)
+
+		response = cast(Any, self.api_client.post(self.url, {}, format='json'))
+
+		self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+		self.assertFalse(Token.objects.filter(user=self.user).exists())
+		push_device.refresh_from_db()
+		self.assertFalse(push_device.is_active)
+		self.assertTrue(ActivityLog.objects.filter(
+			user=self.user,
+			action='logout',
+			description='User logged out of all devices',
+		).exists())
+
+		protected_response = cast(Any, self.api_client.get(reverse('user-profile')))
+		self.assertEqual(protected_response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+	def test_logout_all_requires_authentication(self):
+		response = cast(Any, APIClient().post(self.url, {}, format='json'))
+
+		self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+		self.assertTrue(Token.objects.filter(user=self.user).exists())
+
+	def test_user_can_sign_in_again_after_logout_all(self):
+		self.api_client.post(self.url, {}, format='json')
+
+		sms_service = ModuleType('services.sms_service')
+		setattr(sms_service, 'format_phone_number', lambda phone: phone)
+		with patch.dict('sys.modules', {'services.sms_service': sms_service}):
+			login_response = cast(Any, APIClient().post(
+				reverse('login'),
+				{'username': self.user.username, 'password': 'StrongPass123'},
+				format='json',
+			))
+
+		self.assertEqual(login_response.status_code, status.HTTP_200_OK)
+		self.assertNotEqual(login_response.data['token'], self.token.key)
+		new_client = APIClient()
+		new_client.credentials(HTTP_AUTHORIZATION=f"Token {login_response.data['token']}")
+		profile_response = cast(Any, new_client.get(reverse('user-profile')))
+		self.assertEqual(profile_response.status_code, status.HTTP_200_OK)
 
 
 class PublicUserCountApiTests(APITestCase):
