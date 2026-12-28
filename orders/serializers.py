@@ -275,6 +275,11 @@ class PublicScheduleBookingSerializer(serializers.ModelSerializer):
     phone = serializers.CharField(max_length=20)
     building = serializers.CharField(max_length=100)
     street = serializers.CharField(max_length=255)
+    services = serializers.PrimaryKeyRelatedField(
+        queryset=Service.objects.all(),
+        many=True,
+        required=False,
+    )
     source = serializers.ChoiceField(
         choices=ScheduleEntry.SOURCE_CHOICES,
         required=False,
@@ -288,6 +293,7 @@ class PublicScheduleBookingSerializer(serializers.ModelSerializer):
         model = ScheduleEntry
         fields = [
             'title',
+            'services',
             'customer',
             'source',
             'phone',
@@ -310,8 +316,11 @@ class PublicScheduleBookingSerializer(serializers.ModelSerializer):
         return attrs
 
     def create(self, validated_data):
+        services = validated_data.pop('services', [])
         validated_data['location'] = f"{validated_data['building']}, {validated_data['street']}"
-        return super().create(validated_data)
+        entry = super().create(validated_data)
+        entry.services.set(services)
+        return entry
 
 
 class StaffScheduleEntrySerializer(serializers.ModelSerializer):

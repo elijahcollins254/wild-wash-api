@@ -187,6 +187,34 @@ class ScheduleEntryApiTests(APITestCase):
         self.assertIsNotNone(entry.location_confirmed_at)
 
     @patch('orders.views.send_schedule_sms')
+    def test_customer_can_book_multiple_services(self, send_sms):
+        send_sms.return_value = {'status': 'success', 'message': 'sent'}
+        category_name = f'Test Laundry {uuid4().hex[:8]}'
+        category = ServiceCategory.objects.create(
+            name=category_name,
+            slug=category_name.lower().replace(' ', '-'),
+        )
+        wash = Service.objects.create(name='Wash and fold', category=category, price='125.50')
+        ironing = Service.objects.create(name='Ironing', category=category, price='80.00')
+
+        response = self.client.post('/orders/scheduled/book/', {
+            'title': 'Wash and fold, Ironing',
+            'services': [wash.pk, ironing.pk],
+            'customer': 'Alex Customer',
+            'phone': '+254712345678',
+            'building': 'Acacia Apartments',
+            'street': 'Westlands Road',
+            'location_latitude': -1.2676,
+            'location_longitude': 36.8108,
+            'date': (timezone.localdate() + timedelta(days=2)).isoformat(),
+            'time': '10:00',
+        }, format='json')
+
+        self.assertEqual(response.status_code, 201)
+        entry = ScheduleEntry.objects.get(customer='Alex Customer')
+        self.assertSetEqual(set(entry.services.values_list('id', flat=True)), {wash.pk, ironing.pk})
+
+    @patch('orders.views.send_schedule_sms')
     def test_booking_confirmation_sms_contains_service_date_time_and_address(self, send_sms):
         send_sms.return_value = {'status': 'success', 'message': 'sent'}
         booking_date = timezone.localdate() + timedelta(days=2)
