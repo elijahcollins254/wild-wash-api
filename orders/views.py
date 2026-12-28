@@ -1542,8 +1542,12 @@ class OrderPhoneNumberLookupView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        normalized_phone = format_phone_number(phone_number)
-        phone_variants = {phone_number}
+        phone_digits = ''.join(character for character in phone_number if character.isdigit())
+        phone_variants = {phone_number, phone_digits}
+        if phone_digits.startswith('2540'):
+            phone_digits = '254' + phone_digits[4:]
+
+        normalized_phone = format_phone_number(phone_digits)
         if normalized_phone:
             digits = normalized_phone.lstrip('+')
             phone_variants.update({normalized_phone, digits})

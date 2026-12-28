@@ -107,15 +107,36 @@ class OrderPhoneNumberLookupTests(DjangoTestCase):
 		)
 		client = APIClient()
 
-		response = client.get('/orders/phone-number/', {'phone_number': '0711234567'})
+		for phone_number in ('0711234567', '254711234567', '+254 711 234 567'):
+			with self.subTest(phone_number=phone_number):
+				response = client.get(
+					'/orders/phone-number/',
+					{'phone_number': phone_number},
+				)
 
-		self.assertEqual(response.status_code, 200)
-		self.assertEqual(response.data['code'], newer_order.code)
+				self.assertEqual(response.status_code, 200)
+				self.assertEqual(response.data['code'], newer_order.code)
 
 	def test_requires_phone_number_but_not_authentication(self):
 		client = APIClient()
 		response = client.get('/orders/phone-number/')
 		self.assertEqual(response.status_code, 400)
+
+	def test_normalizes_country_code_with_national_trunk_prefix(self):
+		order = Order.objects.create(
+			code=f'WW-2540-{uuid4().hex[:12]}',
+			customer_phone='0711234567',
+			pickup_address='Pickup',
+			dropoff_address='Dropoff',
+		)
+
+		response = APIClient().get(
+			'/orders/phone-number/',
+			{'phone_number': '+254 071 123 4567'},
+		)
+
+		self.assertEqual(response.status_code, 200)
+		self.assertEqual(response.data['code'], order.code)
 
 
 class LaundryOrderEndpointTests(DjangoTestCase):
