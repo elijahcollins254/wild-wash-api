@@ -1532,7 +1532,7 @@ class OrderCheckoutSummaryView(APIView):
 
 
 class OrderPhoneNumberLookupView(APIView):
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.AllowAny]
 
     def get(self, request):
         phone_number = (request.query_params.get('phone_number') or '').strip()

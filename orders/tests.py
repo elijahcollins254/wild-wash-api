@@ -106,22 +106,14 @@ class OrderPhoneNumberLookupTests(DjangoTestCase):
 			dropoff_address='Completed dropoff',
 		)
 		client = APIClient()
-		client.force_authenticate(user=customer)
 
 		response = client.get('/orders/phone-number/', {'phone_number': '0711234567'})
 
 		self.assertEqual(response.status_code, 200)
 		self.assertEqual(response.data['code'], newer_order.code)
 
-	def test_requires_authentication_and_phone_number(self):
+	def test_requires_phone_number_but_not_authentication(self):
 		client = APIClient()
-		self.assertEqual(client.get('/orders/phone-number/').status_code, 401)
-
-		with patch('django.db.transaction.on_commit'):
-			customer = User.objects.create_user(
-				username=f'phone_lookup_{uuid4().hex}', password='testpass123'
-			)
-		client.force_authenticate(user=customer)
 		response = client.get('/orders/phone-number/')
 		self.assertEqual(response.status_code, 400)
 
