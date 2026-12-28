@@ -55,7 +55,7 @@ from .schedule_feedback import (
     send_schedule_rating_invitation,
 )
 from users.permissions import LocationBasedPermission
-from users.models import Location
+from users.models import Location, format_phone_number
 
 import logging
 
@@ -1529,6 +1529,38 @@ class OrderCheckoutSummaryView(APIView):
             return Response({'detail': 'Order not found.'}, status=status.HTTP_404_NOT_FOUND)
 
         return Response({'payment_summary': order.get_payment_summary()})
+
+
+class OrderPhoneNumberLookupView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        phone_number = (request.query_params.get('phone_number') or '').strip()
+        if not phone_number:
+            return Response(
+                {'detail': 'phone_number query parameter is required.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        normalized_phone = format_phone_number(phone_number)
+        phone_variants = {phone_number}
+        if normalized_phone:
+            digits = normalized_phone.lstrip('+')
+            phone_variants.update({normalized_phone, digits})
+            if digits.startswith('254'):
+                phone_variants.add('0' + digits[3:])
+
+        order = Order.objects.filter(
+            Q(customer_phone__in=phone_variants) | Q(user__phone__in=phone_variants)
+        ).exclude(status__in=['delivered', 'cancelled']).select_related(
+            'user', 'service', 'service_location', 'rider',
+            'pickup_rider', 'delivery_rider', 'created_by',
+        ).prefetch_related('services', 'order_items__service').order_by('-created_at').first()
+
+        if not order:
+            return Response({'detail': 'Order not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+        return Response(OrderListSerializer(order, context={'request': request}).data)
 
 
 class RequestedOrdersListView(generics.ListAPIView):

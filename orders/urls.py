@@ -16,6 +16,7 @@ from .views import (
     PartnerCreateOrderView,
     PartnerOrderTrackingView,
     OrderCheckoutSummaryView,
+    OrderPhoneNumberLookupView,
     LaundryOrderListCreateView,
     LaundryAdminAnalyticsView,
     LaundryOrderDetailView,
@@ -41,6 +42,7 @@ from .views import (
 urlpatterns = [
     path('', OrderListCreateView.as_view(), name='order-list'),
     path('events/', OrderEventsView.as_view(), name='order-events'),
+    path('phone-number/', OrderPhoneNumberLookupView.as_view(), name='order-phone-number'),
     path('scheduled/', ScheduleEntryListView.as_view(), name='scheduled-order-list'),
     path('scheduled/book/', PublicScheduleBookingView.as_view(), name='schedule-public-booking'),
     path('scheduled/assignees/', ScheduleAssigneeListView.as_view(), name='scheduled-order-assignees'),
