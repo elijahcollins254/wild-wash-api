@@ -500,6 +500,36 @@ class VapiIncomingCustomerContextView(APIView):
                 )
             session = sessions[0]
 
+        if session.customer_lookup_status == 'not_found':
+            try:
+                with transaction.atomic():
+                    session = IncomingCallSession.objects.select_for_update(
+                    ).select_related('customer').get(pk=session.pk)
+                    if (
+                        session.is_active is not True
+                        or session.call_ended_at is not None
+                        or session.context_expires_at <= timezone.now()
+                    ):
+                        remove_active_context(session.sautikit_session_id)
+                        return Response(
+                            {'error': 'no_active_call'},
+                            status=status.HTTP_404_NOT_FOUND,
+                        )
+                    build_incoming_customer_context(session)
+            except DatabaseError as error:
+                _log_voice_event(
+                    'vapi_customer_lookup_retry_failed',
+                    logging.ERROR,
+                    call_ref=_call_log_reference(
+                        session.sautikit_session_id
+                    ),
+                    error_type=type(error).__name__,
+                )
+                return Response(
+                    {'error': 'customer_context_unavailable'},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
+
         try:
             context = get_cached_context(session.sautikit_session_id)
             if (

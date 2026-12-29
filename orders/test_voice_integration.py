@@ -526,6 +526,35 @@ class VapiIncomingCustomerContextTests(TestCase):
         session.refresh_from_db()
         self.assertEqual(session.customer_lookup_status, 'complete')
 
+    def test_not_found_lookup_recovers_order_for_phone_matched_non_customer_role(self):
+        session = self.create_session()
+        self.assertEqual(session.customer_lookup_status, 'not_found')
+        with patch('django.db.transaction.on_commit'):
+            customer = User.objects.create_user(
+                username=f'voice_staff_{uuid4().hex}',
+                password='testpass123',
+                first_name='Elijah',
+                last_name='Kibagendi',
+                phone='+254718693484',
+                role='staff',
+            )
+        order = self.create_order(customer, status='requested')
+
+        response = self.client.post(self.url, {}, format='json')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data['customer_found'])
+        self.assertEqual(response.data['customer_name'], 'Elijah Kibagendi')
+        self.assertEqual(response.data['registration_status'], 'registered')
+        self.assertEqual(response.data['order_count'], 1)
+        self.assertEqual(
+            response.data['orders'][0]['order_reference'],
+            order.code,
+        )
+        self.assertEqual(response.data['orders'][0]['status'], 'Order Requested')
+        session.refresh_from_db()
+        self.assertEqual(session.customer_lookup_status, 'complete')
+
     def test_unknown_customer_is_not_invented(self):
         self.create_session('+254711222333')
         response = self.client.post(self.url, {}, format='json')

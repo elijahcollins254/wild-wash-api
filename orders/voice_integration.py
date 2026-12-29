@@ -184,10 +184,7 @@ def build_incoming_customer_context(session):
         ])
         return serialize_incoming_customer_context(session)
 
-    customer = User.objects.filter(
-        phone__in=variants,
-        role='customer',
-    ).first()
+    customer = User.objects.filter(phone__in=variants).first()
     if customer is None:
         session.customer = None
         session.orders.clear()
