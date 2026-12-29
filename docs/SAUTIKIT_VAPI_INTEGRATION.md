@@ -135,9 +135,12 @@ and an empty `orders` array. Relevant active orders are all included; up to
 three delivered/cancelled orders updated in the last 60 days may also be
 included. A provider outage or database error returns `503` and never masquerades
 as an unknown customer. Other responses include `401` for missing/invalid Vapi
-credentials, `404` for an unknown session, `410` for expired/ended calls,
+credentials, `404` for an unknown session (JSON error code
+`call_session_not_found`), `410` for expired/ended calls,
 `422` for a withheld/invalid caller number, and `403` when Sautikit verification
-does not match the stored event.
+does not match the stored event. If the session ID is absent, the endpoint
+returns a safe `200` response with `lookup_status: "correlation_required"` and
+instructs the assistant to ask for a registered phone number or order reference.
 
 ## Environment variables
 
@@ -206,7 +209,6 @@ credential in the Dashboard; do not paste its token into this JSON):
         "description": "The trusted call-level Sautikit session ID, injected by a SIP header."
       }
     },
-    "required": ["sautikit_session_id"],
     "additionalProperties": false
   },
   "parameters": [
@@ -311,6 +313,9 @@ simultaneous calls, and provider/database failures.
   record's session ID, direction, remote caller, and local destination.
 - **`404` or `410`:** confirm the assistant supplied the session ID for this
   current call and that its context has not expired.
+- A JSON `404` with `error: "call_session_not_found"` means the route ran but
+  there is no persisted session with that ID. A generic Django 404 page means
+  the deployed release/proxy is not serving the route shown in this codebase.
 - **No session variable in Vapi:** the backend cannot securely associate the
   Sautikit event with that Vapi call. Ask Sautikit about original caller-ID and
   custom SIP-header forwarding; until confirmed, ask for an order reference and

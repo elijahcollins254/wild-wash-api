@@ -65,9 +65,14 @@ class SautikitEventEndpointTests(TestCase):
         }
 
     def test_persists_inbound_call_with_normalized_phone(self):
-        response = self.client.post(self.url, self.event, format='json')
+        with self.assertLogs('orders.voice_views', level='INFO') as logs:
+            response = self.client.post(self.url, self.event, format='json')
 
         self.assertEqual(response.status_code, 202)
+        log_output = '\n'.join(logs.output)
+        self.assertIn('sautikit_inbound_event_received', log_output)
+        self.assertIn('sautikit_session_persisted', log_output)
+        self.assertNotIn(self.event['callerNumber'], log_output)
         call = IncomingCallSession.objects.get(
             sautikit_session_id=self.event['sessionId']
         )
@@ -76,6 +81,15 @@ class SautikitEventEndpointTests(TestCase):
         self.assertEqual(call.client_dialed_number, '+254709094711')
         self.assertEqual(call.customer_lookup_status, 'pending')
         self.assertIsNotNone(call.call_started_at)
+
+    def test_persist_failure_does_not_return_accepted(self):
+        with patch(
+            'orders.voice_views.IncomingCallSession.objects.get_or_create',
+            side_effect=DatabaseError('database unavailable'),
+        ):
+            response = self.client.post(self.url, self.event, format='json')
+
+        self.assertEqual(response.status_code, 503)
 
     def test_duplicate_event_is_idempotent(self):
         first = self.client.post(self.url, self.event, format='json')
@@ -227,6 +241,28 @@ class VapiIncomingCustomerContextTests(TestCase):
         response = self.client.post(self.url, {}, format='json')
 
         self.assertEqual(response.status_code, 401)
+
+    def test_unknown_session_has_structured_not_found_response(self):
+        response = self.client.post(
+            self.url,
+            {'sautikit_session_id': 'HD_not_saved'},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.data['error'], 'call_session_not_found')
+
+    def test_missing_session_id_returns_safe_correlation_fallback(self):
+        response = self.client.post(self.url, {}, format='json')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.data['customer_found'])
+        self.assertEqual(response.data['lookup_status'], 'correlation_required')
+        self.assertEqual(
+            response.data['next_step'],
+            'ask_for_registered_phone_or_order_reference',
+        )
+        self.assertEqual(response.data['orders'], [])
 
     def test_expired_call_context_is_rejected(self):
         session = self.create_session()

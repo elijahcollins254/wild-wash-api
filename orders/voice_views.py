@@ -1,4 +1,6 @@
+import hashlib
 import hmac
+import json
 import logging
 from datetime import timedelta
 
@@ -25,6 +27,14 @@ from orders.voice_integration import (
 logger = logging.getLogger(__name__)
 
 
+def _log_voice_event(event, level=logging.INFO, **fields):
+    logger.log(level, json.dumps({'event': event, **fields}, sort_keys=True))
+
+
+def _call_log_reference(session_id):
+    return hashlib.sha256(session_id.encode('utf-8')).hexdigest()[:12]
+
+
 class VapiServicePrincipal:
     is_authenticated = True
     is_anonymous = False
@@ -34,6 +44,10 @@ class VapiServerSecretAuthentication(BaseAuthentication):
     def authenticate(self, request):
         secret = settings.VAPI_SERVER_SECRET
         if not secret:
+            _log_voice_event(
+                'vapi_authentication_unconfigured',
+                logging.ERROR,
+            )
             raise AuthenticationFailed('Vapi server authentication is not configured.')
 
         scheme, separator, supplied_secret = request.headers.get(
@@ -44,7 +58,12 @@ class VapiServerSecretAuthentication(BaseAuthentication):
             or scheme.lower() != 'bearer'
             or not hmac.compare_digest(supplied_secret, secret)
         ):
+            _log_voice_event(
+                'vapi_authentication_rejected',
+                logging.WARNING,
+            )
             raise AuthenticationFailed('Invalid server credentials.')
+        _log_voice_event('vapi_authentication_succeeded')
         return VapiServicePrincipal(), None
 
     def authenticate_header(self, request):
@@ -81,6 +100,10 @@ class SautikitCallEventsView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         if direction.strip().lower() == 'outbound':
+            _log_voice_event(
+                'sautikit_outbound_event_ignored',
+                direction='outbound',
+            )
             return Response({'accepted': True, 'ignored': True})
         if direction.strip().lower() != 'inbound':
             return Response(
@@ -99,11 +122,17 @@ class SautikitCallEventsView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         session_id = session_id.strip()
+        call_ref = _call_log_reference(session_id)
 
         original_caller = event.get('callerNumber')
         if not isinstance(original_caller, str):
             original_caller = ''
         normalized_caller = normalize_kenyan_phone_number(original_caller)
+        _log_voice_event(
+            'sautikit_inbound_event_received',
+            call_ref=call_ref,
+            caller_number_valid=bool(normalized_caller),
+        )
 
         called_number = event.get('destinationNumber')
         if not isinstance(called_number, str):
@@ -138,23 +167,41 @@ class SautikitCallEventsView(APIView):
             ),
         }
 
-        session, created = IncomingCallSession.objects.get_or_create(
-            sautikit_session_id=session_id,
-            defaults=defaults,
-        )
-        if not created:
-            session.call_state = defaults['call_state']
-            session.call_status = defaults['call_status']
-            session.is_active = defaults['is_active']
-            if called_number:
-                session.called_number = called_number[:40]
-            if client_dialed_number:
-                session.client_dialed_number = client_dialed_number[:40]
-            session.save(update_fields=[
-                'call_state', 'call_status', 'is_active', 'called_number',
-                'client_dialed_number', 'updated_at',
-            ])
+        try:
+            session, created = IncomingCallSession.objects.get_or_create(
+                sautikit_session_id=session_id,
+                defaults=defaults,
+            )
+            if not created:
+                session.call_state = defaults['call_state']
+                session.call_status = defaults['call_status']
+                session.is_active = defaults['is_active']
+                if called_number:
+                    session.called_number = called_number[:40]
+                if client_dialed_number:
+                    session.client_dialed_number = client_dialed_number[:40]
+                session.save(update_fields=[
+                    'call_state', 'call_status', 'is_active', 'called_number',
+                    'client_dialed_number', 'updated_at',
+                ])
+        except DatabaseError as error:
+            _log_voice_event(
+                'sautikit_session_persist_failed',
+                logging.ERROR,
+                call_ref=call_ref,
+                error_type=type(error).__name__,
+            )
+            return Response(
+                {'detail': 'Unable to save Sautikit call event.'},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
 
+        _log_voice_event(
+            'sautikit_session_persisted',
+            call_ref=call_ref,
+            duplicate=not created,
+            lookup_status=session.customer_lookup_status,
+        )
         return Response(
             {'accepted': True, 'duplicate': not created},
             status=status.HTTP_202_ACCEPTED,
@@ -173,10 +220,12 @@ class VapiIncomingCustomerContextView(APIView):
                 customer_lookup_status='error',
                 updated_at=timezone.now(),
             )
-        except DatabaseError:
-            logger.exception(
-                'Could not persist voice lookup error status.',
-                extra={'sautikit_session_id': session_id},
+        except DatabaseError as error:
+            _log_voice_event(
+                'voice_lookup_error_status_persist_failed',
+                logging.ERROR,
+                call_ref=_call_log_reference(session_id),
+                error_type=type(error).__name__,
             )
 
     def post(self, request):
@@ -187,9 +236,29 @@ class VapiIncomingCustomerContextView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         session_id = payload.get('sautikit_session_id')
+        if session_id is None or (
+            isinstance(session_id, str) and not session_id.strip()
+        ):
+            _log_voice_event(
+                'vapi_call_correlation_missing',
+                logging.WARNING,
+            )
+            return Response({
+                'success': True,
+                'customer_found': False,
+                'lookup_status': 'correlation_required',
+                'customer': None,
+                'order_count': 0,
+                'orders': [],
+                'next_step': 'ask_for_registered_phone_or_order_reference',
+                'message': (
+                    'This call could not be securely matched to a saved call '
+                    'session. Ask the caller for their registered phone number '
+                    'or order reference; do not guess or disclose account data.'
+                ),
+            })
         if (
             not isinstance(session_id, str)
-            or not session_id.strip()
             or len(session_id.strip()) > 100
         ):
             return Response(
@@ -197,6 +266,11 @@ class VapiIncomingCustomerContextView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         session_id = session_id.strip()
+        call_ref = _call_log_reference(session_id)
+        _log_voice_event(
+            'vapi_customer_context_request_authenticated',
+            call_ref=call_ref,
+        )
         vapi_call_id = payload.get('vapi_call_id')
         if vapi_call_id is not None and (
             not isinstance(vapi_call_id, str) or len(vapi_call_id) > 100
@@ -210,23 +284,57 @@ class VapiIncomingCustomerContextView(APIView):
             sautikit_session_id=session_id
         ).first()
         if session is None:
+            _log_voice_event(
+                'vapi_call_session_not_found',
+                logging.WARNING,
+                call_ref=call_ref,
+            )
             return Response(
-                {'detail': 'Incoming call context not found.'},
+                {
+                    'error': 'call_session_not_found',
+                    'detail': 'Incoming call context not found.',
+                },
                 status=status.HTTP_404_NOT_FOUND,
             )
+        _log_voice_event(
+            'vapi_call_session_matched',
+            call_ref=call_ref,
+            call_status=session.call_status,
+        )
         if session.context_expires_at <= timezone.now():
+            _log_voice_event(
+                'vapi_call_context_expired',
+                logging.WARNING,
+                call_ref=call_ref,
+            )
             return Response(
-                {'detail': 'Incoming call context has expired.'},
+                {
+                    'error': 'call_context_expired',
+                    'detail': 'Incoming call context has expired.',
+                },
                 status=status.HTTP_410_GONE,
             )
         if session.is_active is False:
+            _log_voice_event(
+                'vapi_call_no_longer_active',
+                logging.WARNING,
+                call_ref=call_ref,
+            )
             return Response(
-                {'detail': 'Incoming call is no longer active.'},
+                {
+                    'error': 'call_no_longer_active',
+                    'detail': 'Incoming call is no longer active.',
+                },
                 status=status.HTTP_410_GONE,
             )
         if not normalize_kenyan_phone_number(session.caller_number_e164):
             session.customer_lookup_status = 'invalid'
             session.save(update_fields=['customer_lookup_status', 'updated_at'])
+            _log_voice_event(
+                'vapi_caller_number_invalid',
+                logging.WARNING,
+                call_ref=call_ref,
+            )
             return Response(
                 {
                     'success': False,
@@ -241,20 +349,24 @@ class VapiIncomingCustomerContextView(APIView):
 
         try:
             caller, local_number = verify_sautikit_call(session)
-        except VoiceProviderConfigurationError:
-            logger.error(
-                'Voice context lookup is not configured.',
-                extra={'sautikit_session_id': session_id},
+        except VoiceProviderConfigurationError as error:
+            _log_voice_event(
+                'sautikit_verification_unconfigured',
+                logging.ERROR,
+                call_ref=call_ref,
+                error_type=type(error).__name__,
             )
             self._record_lookup_error(session_id)
             return Response(
                 {'detail': 'Voice context verification is not configured.'},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
-        except requests.RequestException:
-            logger.exception(
-                'Sautikit call verification request failed.',
-                extra={'sautikit_session_id': session_id},
+        except requests.RequestException as error:
+            _log_voice_event(
+                'sautikit_verification_failed',
+                logging.ERROR,
+                call_ref=call_ref,
+                error_type=type(error).__name__,
             )
             self._record_lookup_error(session_id)
             return Response(
@@ -265,10 +377,12 @@ class VapiIncomingCustomerContextView(APIView):
                 },
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
-        except VoiceProviderVerificationError:
-            logger.warning(
-                'Sautikit call verification did not match the stored event.',
-                extra={'sautikit_session_id': session_id},
+        except VoiceProviderVerificationError as error:
+            _log_voice_event(
+                'sautikit_call_verification_mismatch',
+                logging.WARNING,
+                call_ref=call_ref,
+                error_type=type(error).__name__,
             )
             return Response(
                 {'detail': 'Call could not be verified.'},
@@ -281,8 +395,16 @@ class VapiIncomingCustomerContextView(APIView):
                     pk=session.pk
                 )
                 if session.context_expires_at <= timezone.now() or session.is_active is False:
+                    _log_voice_event(
+                        'vapi_call_context_expired_during_lookup',
+                        logging.WARNING,
+                        call_ref=call_ref,
+                    )
                     return Response(
-                        {'detail': 'Incoming call context has expired.'},
+                        {
+                            'error': 'call_context_expired',
+                            'detail': 'Incoming call context has expired.',
+                        },
                         status=status.HTTP_410_GONE,
                     )
                 session.caller_number_e164 = caller['e164']
@@ -297,10 +419,12 @@ class VapiIncomingCustomerContextView(APIView):
                     'updated_at',
                 ])
                 context = build_incoming_customer_context(session)
-        except DatabaseError:
-            logger.exception(
-                'Voice customer context database lookup failed.',
-                extra={'sautikit_session_id': session_id},
+        except DatabaseError as error:
+            _log_voice_event(
+                'voice_customer_lookup_failed',
+                logging.ERROR,
+                call_ref=call_ref,
+                error_type=type(error).__name__,
             )
             self._record_lookup_error(session_id)
             return Response(
@@ -314,4 +438,11 @@ class VapiIncomingCustomerContextView(APIView):
 
         context['lookup_status'] = session.customer_lookup_status
         context['correlation_id'] = str(session.correlation_id) if session.correlation_id else None
+        _log_voice_event(
+            'voice_customer_lookup_completed',
+            call_ref=call_ref,
+            customer_found=context['customer_found'],
+            lookup_status=context['lookup_status'],
+            order_count=context['order_count'],
+        )
         return Response(context)
