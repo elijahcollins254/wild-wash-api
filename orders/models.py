@@ -483,6 +483,7 @@ class IncomingCallSession(models.Model):
         ('not_found', 'Customer not found'),
         ('invalid', 'Invalid caller number'),
         ('error', 'Lookup error'),
+        ('failed', 'Lookup failed'),
     ]
 
     sautikit_session_id = models.CharField(max_length=100, unique=True)
@@ -496,6 +497,7 @@ class IncomingCallSession(models.Model):
     call_status = models.CharField(max_length=20, default='ringing')
     is_active = models.BooleanField(null=True, blank=True)
     call_started_at = models.DateTimeField(null=True, blank=True)
+    call_ended_at = models.DateTimeField(null=True, blank=True)
     customer = models.ForeignKey(
         'users.User',
         null=True,
@@ -527,8 +529,8 @@ class IncomingCallSession(models.Model):
                 name='orders_call_lookup_exp_idx',
             ),
             models.Index(
-                fields=['direction', 'call_status'],
-                name='orders_call_dir_status_idx',
+                fields=['direction', 'is_active', 'context_expires_at'],
+                name='orders_call_active_idx',
             ),
         ]
 

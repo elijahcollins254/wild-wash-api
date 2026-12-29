@@ -1,6 +1,6 @@
 import re
 from datetime import timedelta, timezone as datetime_timezone
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 import requests
 from django.conf import settings
@@ -8,15 +8,19 @@ from django.db.models import Q
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
-from orders.models import IncomingCallSession, Order
+from orders.models import Order
 from users.models import User
 
 
-class VoiceProviderConfigurationError(Exception):
+class SautikitCallVerificationError(Exception):
     pass
 
 
-class VoiceProviderVerificationError(Exception):
+class SautikitCallEndedError(SautikitCallVerificationError):
+    pass
+
+
+class SautikitVerificationUnavailable(Exception):
     pass
 
 
@@ -47,6 +51,105 @@ def normalize_kenyan_phone_number(value):
     }
 
 
+def verify_sautikit_call(session):
+    api_token = settings.SAUTIKIT_API_TOKEN
+    if not api_token:
+        raise SautikitVerificationUnavailable(
+            'Sautikit API verification is not configured.'
+        )
+
+    url = (
+        f'{settings.SAUTIKIT_API_BASE_URL}/v1/calls/'
+        f'{quote(session.sautikit_session_id, safe="")}'
+    )
+    try:
+        response = requests.get(
+            url,
+            headers={'Authorization': f'Bearer {api_token}'},
+            timeout=(2, 4),
+        )
+    except requests.RequestException as error:
+        raise SautikitVerificationUnavailable(
+            'Sautikit call verification request failed.'
+        ) from error
+
+    if response.status_code == 404:
+        raise SautikitCallVerificationError(
+            'Sautikit did not return the requested call.'
+        )
+    if response.status_code >= 500 or response.status_code in {401, 403}:
+        raise SautikitVerificationUnavailable(
+            'Sautikit call verification is unavailable.'
+        )
+    if response.status_code != 200:
+        raise SautikitCallVerificationError(
+            'Sautikit rejected the call verification request.'
+        )
+
+    try:
+        call = response.json().get('call')
+    except (ValueError, AttributeError) as error:
+        raise SautikitVerificationUnavailable(
+            'Sautikit returned an invalid call response.'
+        ) from error
+    if not isinstance(call, dict):
+        raise SautikitVerificationUnavailable(
+            'Sautikit returned an invalid call response.'
+        )
+
+    if (
+        call.get('session_id') != session.sautikit_session_id
+        or str(call.get('direction', '')).casefold() != 'inbound'
+    ):
+        raise SautikitCallVerificationError(
+            'Sautikit call identity does not match the stored event.'
+        )
+
+    call_status = str(call.get('status', '')).casefold()
+    if call.get('ended_at') or call_status in {'completed', 'failed', 'ended'}:
+        raise SautikitCallEndedError('Sautikit reports that the call has ended.')
+    if call_status not in {'ringing', 'answered', 'active', 'bridged'}:
+        raise SautikitCallVerificationError(
+            'Sautikit call is not in an active state.'
+        )
+
+    caller_number = normalize_kenyan_phone_number(call.get('remote_e164'))
+    destination_number = normalize_kenyan_phone_number(call.get('local_e164'))
+    expected_number = normalize_kenyan_phone_number(
+        settings.SAUTIKIT_WILDWASH_NUMBER
+    )
+    stored_caller = normalize_kenyan_phone_number(
+        session.caller_number_e164
+    )
+    stored_destinations = [
+        number
+        for number in (
+            normalize_kenyan_phone_number(session.called_number),
+            normalize_kenyan_phone_number(session.client_dialed_number),
+        )
+        if number
+    ]
+
+    if (
+        not caller_number
+        or not destination_number
+        or not expected_number
+        or not stored_caller
+        or caller_number['digits'] != stored_caller['digits']
+        or destination_number['digits'] != expected_number['digits']
+        or (
+            stored_destinations
+            and destination_number['digits']
+            not in {number['digits'] for number in stored_destinations}
+        )
+    ):
+        raise SautikitCallVerificationError(
+            'Sautikit caller or destination does not match the stored event.'
+        )
+
+    return caller_number, destination_number
+
+
 def phone_number_variants(normalized_number):
     if not normalized_number:
         return set()
@@ -68,59 +171,6 @@ def parse_sautikit_call_start_time(value):
     return parsed
 
 
-def verify_sautikit_call(session):
-    if not settings.SAUTIKIT_API_TOKEN:
-        raise VoiceProviderConfigurationError('Sautikit API token is not configured.')
-
-    base_url = settings.SAUTIKIT_API_BASE_URL
-    if urlsplit(base_url).scheme != 'https':
-        raise VoiceProviderConfigurationError('Sautikit API base URL must use HTTPS.')
-
-    response = requests.get(
-        f'{base_url}/v1/calls/{quote(session.sautikit_session_id, safe="")}',
-        headers={'Authorization': f'Bearer {settings.SAUTIKIT_API_TOKEN}'},
-        timeout=(1.5, 2.0),
-    )
-    response.raise_for_status()
-    try:
-        call = response.json().get('call')
-    except (AttributeError, ValueError) as error:
-        raise VoiceProviderVerificationError('Sautikit returned an invalid call record.') from error
-    if not isinstance(call, dict):
-        raise VoiceProviderVerificationError('Sautikit returned no call record.')
-    if call.get('session_id') != session.sautikit_session_id:
-        raise VoiceProviderVerificationError('Sautikit session ID did not match.')
-    if str(call.get('direction', '')).lower() != 'inbound':
-        raise VoiceProviderVerificationError('Sautikit call is not inbound.')
-    if 'ended_at' not in call or call.get('ended_at') is not None:
-        raise VoiceProviderVerificationError('Sautikit call is no longer active.')
-    if str(call.get('status', '')).lower() not in {'ringing', 'answered'}:
-        raise VoiceProviderVerificationError('Sautikit call is no longer active.')
-
-    caller = normalize_kenyan_phone_number(call.get('remote_e164'))
-    event_caller = normalize_kenyan_phone_number(session.original_caller_number)
-    called_numbers = {
-        number['e164']
-        for number in (
-            normalize_kenyan_phone_number(session.called_number),
-            normalize_kenyan_phone_number(session.client_dialed_number),
-        )
-        if number
-    }
-    local_number = normalize_kenyan_phone_number(call.get('local_e164'))
-    configured_number = normalize_kenyan_phone_number(
-        settings.SAUTIKIT_WILDWASH_NUMBER
-    )
-    if not caller or not event_caller or caller['e164'] != event_caller['e164']:
-        raise VoiceProviderVerificationError('Caller number did not match the Sautikit event.')
-    if not local_number or local_number['e164'] not in called_numbers:
-        raise VoiceProviderVerificationError('Called number did not match the Sautikit event.')
-    if not configured_number or local_number['e164'] != configured_number['e164']:
-        raise VoiceProviderVerificationError('Sautikit call was not made to the Wild Wash number.')
-
-    return caller, local_number
-
-
 def build_incoming_customer_context(session):
     variants = phone_number_variants(
         normalize_kenyan_phone_number(session.caller_number_e164)
@@ -128,23 +178,31 @@ def build_incoming_customer_context(session):
     if not variants:
         session.customer_lookup_status = 'invalid'
         session.customer = None
+        session.orders.clear()
         session.save(update_fields=[
             'customer_lookup_status', 'customer', 'updated_at',
         ])
-        return {
-            'success': True,
-            'customer_found': False,
-            'customer': None,
-            'order_count': 0,
-            'orders': [],
-        }
+        return serialize_incoming_customer_context(session)
+
+    customer = User.objects.filter(
+        phone__in=variants,
+        role='customer',
+    ).first()
+    if customer is None:
+        session.customer = None
+        session.orders.clear()
+        session.customer_lookup_status = 'not_found'
+        session.save(update_fields=[
+            'customer', 'customer_lookup_status', 'updated_at',
+        ])
+        return serialize_incoming_customer_context(session)
 
     matching_orders = Order.objects.filter(
-        Q(customer_phone__in=variants) | Q(user__phone__in=variants)
-    ).select_related('user', 'service').prefetch_related('services').distinct()
+        Q(user=customer) | Q(customer_phone__in=variants)
+    ).select_related('service').prefetch_related('services').distinct()
 
     active_statuses = [
-        value for value, _label in Order.STATUS_CHOICES
+        value for value, _ in Order.STATUS_CHOICES
         if value not in {'delivered', 'cancelled'}
     ]
     active_orders = list(
@@ -158,46 +216,64 @@ def build_incoming_customer_context(session):
     )
     orders = active_orders + recent_closed_orders
 
-    customer = User.objects.filter(phone__in=variants).first()
-    if customer is None:
-        customer = next((order.user for order in orders if order.user_id), None)
-
-    customer_name = ''
-    if customer:
-        customer_name = customer.get_full_name().strip()
-    if not customer_name:
-        customer_name = next(
-            (order.customer_name.strip() for order in orders if order.customer_name),
-            '',
-        )
-
-    order_context = []
-    for order in orders:
-        service_name = order.service.name if order.service_id else ''
-        if not service_name:
-            service_name = next(iter(order.services.all()), None)
-            service_name = service_name.name if service_name else ''
-        order_context.append({
-            'reference': order.code,
-            'service': service_name or None,
-            'status': order.get_status_display(),
-            'expected_completion': (
-                order.estimated_delivery.isoformat()
-                if order.estimated_delivery else None
-            ),
-        })
-
     session.customer = customer
     session.orders.set(orders)
-    session.customer_lookup_status = 'complete' if (customer or orders) else 'not_found'
+    session.customer_lookup_status = 'complete'
     session.save(update_fields=[
         'customer', 'customer_lookup_status', 'updated_at',
     ])
 
+    return serialize_incoming_customer_context(session)
+
+
+def serialize_incoming_customer_context(session):
+    lookup_status = session.customer_lookup_status
+    customer = session.customer if lookup_status == 'complete' else None
+    order_context = []
+    if customer is not None:
+        orders = session.orders.select_related('service').prefetch_related(
+            'services'
+        ).order_by('-created_at')
+        for order in orders:
+            service_name = order.service.name if order.service_id else None
+            if not service_name:
+                service = next(iter(order.services.all()), None)
+                service_name = service.name if service else None
+            order_context.append({
+                'order_reference': order.code,
+                'service': service_name,
+                'status': order.get_actual_status_display(),
+                'estimated_completion': (
+                    order.estimated_delivery.isoformat()
+                    if order.estimated_delivery else None
+                ),
+            })
+
+    if lookup_status == 'complete' and customer:
+        registration_status = 'registered'
+    elif lookup_status == 'pending':
+        registration_status = 'pending'
+    elif lookup_status in {'error', 'failed'}:
+        registration_status = 'lookup_failed'
+    elif lookup_status == 'invalid':
+        registration_status = 'caller_number_unavailable'
+    else:
+        registration_status = 'not_registered'
+
     return {
-        'success': True,
-        'customer_found': bool(customer or orders),
-        'customer': {'name': customer_name or None} if customer or orders else None,
+        'call_reference': session.sautikit_session_id,
+        'context_created_at': (
+            session.created_at.isoformat() if session.created_at else None
+        ),
+        'active_call_status': session.call_state or session.call_status,
+        'customer_found': bool(customer),
+        'customer_name': (
+            customer.get_full_name().strip() or None
+            if customer else None
+        ),
+        'registered_phone_number': customer.phone if customer else None,
+        'registration_status': registration_status,
+        'lookup_status': 'failed' if lookup_status == 'error' else lookup_status,
         'order_count': len(order_context),
         'orders': order_context,
     }

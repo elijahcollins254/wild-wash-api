@@ -133,6 +133,9 @@ WSGI_APPLICATION = 'api.wsgi.app'
 ASGI_APPLICATION = 'api.asgi.application'
 
 CHANNEL_REDIS_URL = os.getenv('CHANNEL_REDIS_URL') or os.getenv('REDIS_URL')
+VOICE_CONTEXT_REDIS_URL = (
+    os.getenv('VOICE_CONTEXT_REDIS_URL') or CHANNEL_REDIS_URL
+)
 if CHANNEL_REDIS_URL:
     CHANNEL_LAYERS = {
         'default': {
@@ -332,8 +335,8 @@ ADMIN_PHONE_NUMBERS = tuple(dict.fromkeys(
     if phone.strip()
 ))
 
-# Voice receptionist integration. Provider credentials are intentionally optional
-# in development; their endpoints fail closed until the required secrets exist.
+# Voice receptionist integration. The events URL secret protects Sautikit's
+# unsigned webhook; Vapi uses a separate Bearer credential for context retrieval.
 SAUTIKIT_API_BASE_URL = os.getenv(
     'SAUTIKIT_API_BASE_URL',
     'https://api.sautikit.com',

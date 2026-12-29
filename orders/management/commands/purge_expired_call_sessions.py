@@ -1,18 +1,15 @@
 from django.core.management.base import BaseCommand
-from django.utils import timezone
 
-from orders.models import IncomingCallSession
+from orders.active_call_context import expire_stale_active_sessions
 
 
 class Command(BaseCommand):
-    help = 'Delete expired incoming-call contexts and their temporary order links.'
+    help = 'Expire stale active-call contexts without deleting call history.'
 
     def handle(self, *args, **options):
-        expired_sessions = IncomingCallSession.objects.filter(
-            context_expires_at__lte=timezone.now()
-        )
-        expired_count = expired_sessions.count()
-        expired_sessions.delete()
+        expired_count = expire_stale_active_sessions()
         self.stdout.write(
-            self.style.SUCCESS(f'Deleted {expired_count} expired call session(s).')
+            self.style.SUCCESS(
+                f'Expired {expired_count} stale active call context(s).'
+            )
         )

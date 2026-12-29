@@ -10,41 +10,38 @@ the receptionist are returned. The existing phone lookup endpoint remains
 authentication-protected; opening it to anonymous phone-number searches could
 expose customer/order data.
 
-`IncomingCallSession` stores one Sautikit session per call. The Sautikit event
-endpoint checks a long, secret URL path and persists the inbound event without
-doing external work, so it can return promptly. It does not trust the unsigned
-event as proof of identity. Before returning any customer context, the protected
-Vapi endpoint fetches `GET /v1/calls/{sessionId}` from Sautikit and checks the
-session ID, inbound direction, active status, caller number, and called number.
-Customer and order lookup then runs against the Wild Wash database.
+`IncomingCallSession` stores the permanent operational record for each Sautikit
+call. When an inbound event arrives, Django normalizes the caller number and
+resolves a registered customer and relevant orders. A small, expiring context
+is cached in Redis when configured; the database remains authoritative for
+which calls are active and is the fallback when Redis is unavailable.
 
-No Celery task configuration was found in the project. This implementation
-therefore defers provider verification and customer lookup until Vapi requests
-the context; it does not add an unconfigured queue or pretend that a background
-job is running.
+Vapi sends no Sautikit or Vapi call ID. The endpoint returns context only when
+exactly one unexpired inbound call is active. It returns `404 no_active_call`
+for zero calls and `409 ambiguous_active_calls` for more than one; it never
+chooses the newest call. Before returning context, Django verifies that
+internally selected Sautikit session against Sautikit's call API, including its
+active state, caller number, and Wild Wash destination. Provider mismatch fails
+closed; a provider outage returns `503` without customer data. Therefore the
+first version requires Sautikit/the
+telephony provider to allow only one simultaneous inbound call to reach Vapi.
+The deployment must also make the call-start event available before Vapi asks
+for context; otherwise the safe result is `no_active_call`.
 
-**Automatic call-to-session correlation is not yet enabled.** Sautikit's
-published event and call-record schemas identify a Sautikit session, while
-Vapi's SIP documentation describes inbound SIP headers as assistant variables.
-The reviewed Sautikit routing documentation does not promise that it forwards a
-custom SIP header containing its session ID. The code deliberately does not join
-calls using the latest event, caller number plus timestamp, or an unverified
-Vapi call ID. Until Sautikit confirms and forwards a per-call session header,
-the receptionist must use the fallback prompt below and must not call the
-context endpoint with a guessed ID.
-
-The Vapi API Request integration returns context when the assistant calls it;
-it does not personalize the initial greeting before that request. A Vapi
-`assistant-request` handler or live call-control message would need verified
-per-call correlation and assistant configuration before it could safely do so.
+Sautikit events are unsigned. The high-entropy secret in the Events URL is the
+webhook authentication mechanism. The backend additionally verifies the
+selected session using a Sautikit API credential; Vapi context retrieval has
+its own Bearer credential. Rotate the webhook secret if it has appeared in
+logs and redact the secret URL path in proxy logs.
 
 ## Database
 
 `IncomingCallSession` is in the existing `orders` app. It stores the Sautikit
-session ID, the reported and normalized Kenyan caller number, the called
-numbers, direction/state, timestamps, optional customer/order relations, the
-optional Vapi call ID, verification status, and context expiration. The session
-ID is unique, so repeated Sautikit events update the same record.
+session ID (also the provider's call reference), reported and normalized caller
+number, called number, direction/state, start/end timestamps, customer/order
+relations, lookup status, and context expiration. The session ID is unique, so
+repeated events update the same record. Ended and expired history is retained;
+only the temporary Redis context and index entry are removed.
 
 Only Kenyan national `07…` and `01…` numbers and corresponding `254…` E.164
 forms are normalized. Withheld, malformed, and non-Kenyan numbers are not used
@@ -86,8 +83,11 @@ Successful persistence returns `202`:
 
 A repeated session returns `duplicate: true`. Outbound calls are ignored with
 `200`; malformed inbound events return `400`; a wrong URL secret returns `404`.
-The endpoint records withheld/invalid caller numbers but never attempts a
-customer lookup for them.
+For inbound calls, the endpoint records the unique Sautikit `sessionId`,
+normalizes the caller, and stores the customer/order context. A completed or
+failed call (`callSessionState: "Completed"` or `isActive: "0"`) ends that
+session and removes only its temporary context. An older duplicate start event
+cannot reactivate an ended record.
 
 ### Vapi customer context
 
@@ -97,50 +97,51 @@ Requires `Authorization: Bearer <VAPI_SERVER_SECRET>`. Vapi should send the
 credential through a reusable Vapi Custom Credential, not in the assistant
 prompt, request schema, or an unprotected plain-text tool header.
 
-Request:
+Vapi needs no call ID or request body:
 
 ```json
-{
-  "sautikit_session_id": "HD_24d73b4518bc",
-  "vapi_call_id": "optional-vapi-call-id"
-}
+{}
 ```
-
-The Vapi call ID is recorded for diagnostics only; it is **not** used to infer
-which Sautikit call it belongs to.
 
 Successful response:
 
 ```json
 {
-  "success": true,
+  "call_reference": "HD_24d73b4518bc",
+  "context_created_at": "2026-12-29T11:02:33+00:00",
+  "active_call_status": "Ringing",
   "customer_found": true,
-  "customer": {"name": "John Mwangi"},
+  "customer_name": "John Mwangi",
+  "registered_phone_number": "+254718693484",
+  "registration_status": "registered",
+  "lookup_status": "complete",
   "order_count": 1,
   "orders": [
     {
-      "reference": "WW-102-ABC-123",
+      "order_reference": "WW-102-ABC-123",
       "service": "Laundry",
       "status": "In Progress",
-      "expected_completion": "2026-12-30T10:00:00+00:00"
+      "estimated_completion": "2026-12-30T10:00:00+00:00"
     }
-  ],
-  "lookup_status": "complete",
-  "correlation_id": null
+  ]
 }
 ```
 
-An unrecognized customer returns `200`, `success: true`, `customer_found: false`,
-and an empty `orders` array. Relevant active orders are all included; up to
-three delivered/cancelled orders updated in the last 60 days may also be
-included. A provider outage or database error returns `503` and never masquerades
-as an unknown customer. Other responses include `401` for missing/invalid Vapi
-credentials, `404` for an unknown session (JSON error code
-`call_session_not_found`), `410` for expired/ended calls,
-`422` for a withheld/invalid caller number, and `403` when Sautikit verification
-does not match the stored event. If the session ID is absent, the endpoint
-returns a safe `200` response with `lookup_status: "correlation_required"` and
-instructs the assistant to ask for a registered phone number or order reference.
+With zero active calls it returns `404` with `error: "no_active_call"`. With
+more than one it returns `409` with `error: "ambiguous_active_calls"` and no
+customer data. Exactly one active call returns `200`. A pending or failed
+lookup includes no customer or orders and has a non-registered status; an
+unknown caller returns `registration_status: "not_registered"` rather than a
+fabricated customer. All responses use `Cache-Control: no-store`.
+The backend verifies the unique session with Sautikit before returning data;
+provider mismatch returns `403 call_verification_failed`, and a provider
+verification outage returns `503 call_verification_unavailable`. If the sole
+active session changes while provider verification is in flight, the endpoint
+returns `409 active_call_changed` without customer data.
+
+The context includes active orders and up to three delivered/cancelled orders
+updated in the last 60 days. Customer addresses, prices, payment data, and order
+items are not returned.
 
 ## Environment variables
 
@@ -149,38 +150,30 @@ Do not commit real values.
 
 | Variable | Required for | Notes |
 | --- | --- | --- |
-| `SAUTIKIT_API_BASE_URL` | Call verification | Defaults to `https://api.sautikit.com`; must use HTTPS. |
-| `SAUTIKIT_API_TOKEN` | Call verification | Sautikit bearer API key with permission to read calls. |
+| `SAUTIKIT_API_BASE_URL` | Call verification | Defaults to `https://api.sautikit.com`. |
+| `SAUTIKIT_API_TOKEN` | Call verification | Sautikit API bearer token with permission to read calls; never log it. |
+| `SAUTIKIT_WILDWASH_NUMBER` | Call verification | Expected inbound Wild Wash DID in Kenyan E.164 format. |
 | `SAUTIKIT_WEBHOOK_SECRET` | Event endpoint | Long, random path secret configured in Sautikit's `events_url`. |
-| `SAUTIKIT_WILDWASH_NUMBER` | Call verification | Expected Wild Wash E.164 inbound number; defaults to `+254709094711`. |
 | `VAPI_SERVER_SECRET` | Vapi context endpoint | Set the same secret in Vapi's reusable Bearer Token credential. |
 | `WILDWASH_CALL_CONTEXT_TTL` | Context expiration | Positive lifetime in seconds; defaults to `900`. |
+| `VOICE_CONTEXT_REDIS_URL` | Temporary context | Optional; falls back to `REDIS_URL` or `CHANNEL_REDIS_URL`; DB remains authoritative. |
 
 ## Sautikit setup
 
-1. Mint a Sautikit API key with call-read access. Store it as
-   `SAUTIKIT_API_TOKEN`; the backend uses the documented bearer authorization
-   for `GET /v1/calls/{sessionId}`.
-2. Generate a URL-safe high-entropy `SAUTIKIT_WEBHOOK_SECRET` (for example,
+1. Generate a URL-safe high-entropy `SAUTIKIT_WEBHOOK_SECRET` (for example,
    `python -c "import secrets; print(secrets.token_urlsafe(32))"`) and deploy it
-   to the API. Set `SAUTIKIT_WILDWASH_NUMBER` if the inbound Wild Wash number
-   differs from its default.
+   to the API.
+2. Configure `SAUTIKIT_API_TOKEN` with a Sautikit API key authorized to read
+   calls, and set `SAUTIKIT_WILDWASH_NUMBER` to the inbound DID in E.164 form.
 3. In the Sautikit dashboard, configure the telephone number's `events_url` as
    `https://api.wildwash.co.ke/webhooks/sautikit/events/<secret>/`.
 4. If updating routing through `PUT /v1/numbers/{id}/routing`, send only
    `events_url` so existing forwarding/agent settings are left unchanged.
-5. Ask Sautikit support to confirm both original caller-ID preservation and
-   whether the SIP INVITE forwarded to Vapi can include a unique header such as
-   `X-Sautikit-Session-Id: HD_…`. The published routing/event documentation
-   reviewed for this integration does not confirm custom-header forwarding.
-6. If Sautikit confirms support, place a test call and inspect the Vapi call
-   logs/dynamic variables to prove the exact session ID arrived. Do not enable
-   automatic identification until it matches the Sautikit call record.
-
-The Sautikit public API documentation describes `GET /v1/calls/{id}` as
-accepting the `HD_…` session ID and returning `session_id`, `direction`,
-`remote_e164`, `local_e164`, `status`, and `ended_at`. The implementation checks
-those fields against the webhook record before exposing any Wild Wash data.
+5. Configure one simultaneous inbound call/channel for the Wild Wash number.
+   If Sautikit does not expose a concurrency limit, enforce it in the upstream
+   telephony route by queueing, rejecting, or sending additional callers to
+   voicemail. Ensure the call-start Events webhook is sent before forwarding
+   the call to Vapi; otherwise Vapi can safely receive `no_active_call`.
 
 ## Vapi API Request Tool configuration
 
@@ -197,51 +190,37 @@ credential in the Dashboard; do not paste its token into this JSON):
 {
   "type": "apiRequest",
   "name": "get_incoming_customer_context",
-  "description": "Retrieve Wild Wash order context only for this call's verified Sautikit session. Never invent or guess the session ID.",
+  "description": "At the beginning of each call, retrieve context for the only active incoming Wild Wash call. Treat registration_status as authoritative; never guess customer or order details.",
   "method": "POST",
   "url": "https://api.wildwash.co.ke/voice/incoming-customer-context/",
   "credentialId": "<VAPI_CUSTOM_CREDENTIAL_ID>",
   "body": {
     "type": "object",
-    "properties": {
-      "sautikit_session_id": {
-        "type": "string",
-        "description": "The trusted call-level Sautikit session ID, injected by a SIP header."
-      }
-    },
+    "properties": {},
     "additionalProperties": false
-  },
-  "parameters": [
-    {
-      "key": "sautikit_session_id",
-      "value": "{{sautikit_session_id}}"
-    }
-  ]
+  }
 }
 ```
 
-Vapi documents SIP headers with an `x-` prefix as dynamic assistant variables
-(for example, `x-first_name` supplies `first_name`). If and only if Sautikit
-confirms that it forwards `X-Sautikit-Session-Id`, configure/test the matching
-Vapi variable and static body parameter. If the variable is missing, empty, or
-does not match the active Sautikit call, do not call the endpoint with a
-model-generated value. Attach the published API Request Tool to the Wild Wash
-assistant and verify it through a real inbound call.
+Attach the API Request Tool to the Wild Wash assistant and invoke it at the
+beginning of each inbound call. No session ID or call ID is sent by Vapi.
 
 ## Assistant prompt section
 
 Add these instructions to the Wild Wash assistant:
 
-> Use `get_incoming_customer_context` only when this call has a trusted,
-> non-empty `sautikit_session_id` supplied by the SIP integration. Never guess,
-> ask the caller for, or substitute a session ID. If the session is missing,
-> expired, unverified, or the request fails, do not claim to have found an
-> account; politely ask for the registered phone number or order reference and
-> offer customer-care escalation.
+> At the beginning of every inbound call, call
+> `get_incoming_customer_context`. Do not send a guessed session or call ID.
+> Treat a customer as identified only when `customer_found` is true and
+> `registration_status` is `registered`; a generic HTTP 200 is not proof of
+> identity. For `pending`, `lookup_failed`, `not_registered`, `caller_number_unavailable`,
+> `no_active_call`, or `ambiguous_active_calls`, do not claim to have identified
+> the caller. Ask for the registered phone number or order reference and offer
+> customer-care escalation.
 >
 > Use only the returned customer's name, order references, service names,
-> statuses, and completion estimates. Never invent an order, status, date, or
-> identity. A customer may have several orders; keep them separate. Do not
+> actual statuses, and completion estimates. Never invent an order, status,
+> date, or identity. A customer may have several orders; keep them separate. Do not
 > disclose addresses, payments, or unrelated personal details. Before discussing
 > a particular order, ask the caller to provide its order reference and confirm
 > the name on the order; compare those with the retrieved context. If they do
@@ -249,15 +228,15 @@ Add these instructions to the Wild Wash assistant:
 > customer care. If no estimate is returned, say that no completion estimate is
 > currently available.
 
-The backend does not currently implement a phone-number-only Vapi lookup. This
-avoids allowing a model-generated number to retrieve another person's orders.
-If there is no verified session header, the assistant must use the safe fallback
-and human escalation rather than probing the public order lookup endpoint.
+Never ask the backend to select the newest call. A 409 means more than one
+incoming call is active and no customer's data was returned; ask for identifying
+details and escalate rather than retrying with a guessed ID.
 
 ## Deployment and testing
 
-Deploy code and install the model migration before setting the Sautikit events
-URL or attaching the Vapi tool:
+Deploy code and apply the model migration after checking the production
+migration state, before setting the Sautikit Events URL or attaching the Vapi
+tool:
 
 ```powershell
 python manage.py migrate
@@ -266,39 +245,35 @@ python manage.py purge_expired_call_sessions
 ```
 
 Schedule `purge_expired_call_sessions` to run regularly (for example, every five
-minutes) using the host's existing scheduler. This removes expired caller
-numbers, customer relations, and temporary order links; expiration is enforced
-by the context endpoint even if cleanup has not run yet.
+minutes) using the host's existing scheduler. It marks expired contexts inactive
+and removes Redis context entries, but preserves `IncomingCallSession` history.
+Expiration is enforced by the endpoint even if cleanup has not run yet.
 
-The focused tests cover number normalization, event persistence and duplicate
-delivery, outbound and malformed events, Vapi authentication, expiration,
-provider verification, multiple orders, unknown callers, withheld caller IDs,
-simultaneous calls, and provider/database failures.
+The focused tests cover normalization, persistence, duplicate and out-of-order
+events, end cleanup, TTL expiry, Vapi authentication, pending and unknown
+customers, order context, and simultaneous-call rejection.
 
 ## Manual verification
 
 1. Confirm production is using HTTPS and that the migration is applied.
-2. Configure all five environment variables, restart the backend, and verify
+2. Configure `SAUTIKIT_WEBHOOK_SECRET`, `VAPI_SERVER_SECRET`,
+   `SAUTIKIT_API_TOKEN`, `SAUTIKIT_WILDWASH_NUMBER`,
+   `WILDWASH_CALL_CONTEXT_TTL`, and optionally `VOICE_CONTEXT_REDIS_URL`;
+   restart the backend and verify
    that the secrets are not present in source control or logs.
 3. Set Sautikit's `events_url` to the secret path. Call the Wild Wash number
    from a Kenyan mobile phone and confirm one `IncomingCallSession` is created
    with the expected `HD_…` ID and E.164/local number.
-4. In the Sautikit call record, verify `direction=inbound`,
-   `remote_e164` equals the test phone, `local_e164` equals the Wild Wash number,
-   and the call is not ended.
-5. Inspect the Vapi call logs. Confirm original caller ID and the exact
-   `X-Sautikit-Session-Id` dynamic variable are present. If not, stop automatic
-   lookup and keep the fallback behavior.
-6. With that call's actual session ID, test the protected context endpoint
-   using the Vapi credential. Confirm the returned reference/status belongs to
-   that caller's order, with no address or payment details.
-7. Place two calls from two test customers close together. Confirm each Vapi
-   context request carries its own session ID and receives only its own orders.
-8. Test unknown, withheld, expired, and mismatched caller cases; confirm none
-   receives another customer's order details and provider failures are reported
-   as unavailable rather than "customer not found."
-9. Only after these checks, enable the Vapi API Request Tool on the production
-   assistant. Do not change production telephony routing from this code change.
+4. Confirm the Vapi endpoint returns only the registered customer's context
+   and that no address, payment, or unrelated details are included.
+5. Test `no_active_call`, pending lookup, unknown caller, ended call, and TTL
+   expiration; ensure the assistant asks for identifying details when context
+   is unavailable.
+6. During a controlled test, create two active inbound sessions and confirm
+   Vapi receives `409 ambiguous_active_calls` with no customer details.
+7. Verify Sautikit's configured concurrency limit/queue prevents two calls from
+   reaching Vapi simultaneously. Do not enable production routing until this is
+   confirmed.
 
 ## Troubleshooting and known limitations
 
@@ -306,20 +281,16 @@ simultaneous calls, and provider/database failures.
   secret path and final slash, and confirm the API is reachable over HTTPS.
 - **`401` from the context endpoint:** ensure Vapi's reusable bearer credential
   matches `VAPI_SERVER_SECRET`.
-- **`503 provider_unavailable`:** check the Sautikit API token, call-read scope,
-  API reachability, and provider timeout. This is not a "customer not found"
-  result.
-- **`403 Call could not be verified`:** compare the event and Sautikit call
-  record's session ID, direction, remote caller, and local destination.
-- **`404` or `410`:** confirm the assistant supplied the session ID for this
-  current call and that its context has not expired.
-- A JSON `404` with `error: "call_session_not_found"` means the route ran but
-  there is no persisted session with that ID. A generic Django 404 page means
-  the deployed release/proxy is not serving the route shown in this codebase.
-- **No session variable in Vapi:** the backend cannot securely associate the
-  Sautikit event with that Vapi call. Ask Sautikit about original caller-ID and
-  custom SIP-header forwarding; until confirmed, ask for an order reference and
-  escalate rather than guessing.
+- **`404 no_active_call`:** the start event was not persisted before Vapi
+  requested context, or the call ended/expired. Check event ordering and TTL.
+- **`409 ambiguous_active_calls`:** more than one call reached the backend.
+  Correct telephony concurrency/queue settings; do not make a "latest call"
+  selection.
+- **`503 active_call_lookup_unavailable`:** check database connectivity.
+- **`401`:** ensure Vapi's reusable Bearer credential matches
+  `VAPI_SERVER_SECRET`.
+- **Redis unavailable:** Django falls back to active session records in the
+  database. Check `VOICE_CONTEXT_REDIS_URL` if Redis use is expected.
 - Sautikit and Vapi account/dashboard configuration must be performed by an
   authorized account owner. This implementation does not change live routing,
   create provider credentials, or claim that a real call was tested.
@@ -327,10 +298,10 @@ simultaneous calls, and provider/database failures.
 ## Provider references checked
 
 - [Sautikit call.started webhook](https://sautikit.com/developers/webhooks/call-started)
+- [Sautikit call.answered webhook](https://sautikit.com/developers/webhooks/call-answered)
+- [Sautikit call.completed webhook](https://sautikit.com/developers/webhooks/call-completed)
+- [Sautikit call.failed webhook](https://sautikit.com/developers/webhooks/call-failed)
 - [Sautikit webhooks](https://sautikit.com/developers/webhooks)
-- [Sautikit get call API](https://sautikit.com/developers/api/getCall)
 - [Sautikit number routing API](https://sautikit.com/developers/api/updateNumberRouting)
-- [Vapi SIP](https://docs.vapi.ai/advanced/sip)
-- [Vapi server events](https://docs.vapi.ai/server-url/events.md)
 - [Vapi API Request configuration](https://docs.vapi.ai/tools/api-request/configuration.md)
 - [Vapi server authentication](https://docs.vapi.ai/server-url/server-authentication.md)
