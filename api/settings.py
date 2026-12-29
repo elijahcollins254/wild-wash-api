@@ -331,3 +331,20 @@ ADMIN_PHONE_NUMBERS = tuple(dict.fromkeys(
     for phone in os.getenv('ADMIN_PHONE_NUMBERS', ADMIN_PHONE_NUMBER).split(',') + ['0718693484']
     if phone.strip()
 ))
+
+# Voice receptionist integration. Provider credentials are intentionally optional
+# in development; their endpoints fail closed until the required secrets exist.
+SAUTIKIT_API_BASE_URL = os.getenv(
+    'SAUTIKIT_API_BASE_URL',
+    'https://api.sautikit.com',
+).rstrip('/')
+SAUTIKIT_API_TOKEN = os.getenv('SAUTIKIT_API_TOKEN', '').strip()
+SAUTIKIT_WEBHOOK_SECRET = os.getenv('SAUTIKIT_WEBHOOK_SECRET', '').strip()
+SAUTIKIT_WILDWASH_NUMBER = os.getenv(
+    'SAUTIKIT_WILDWASH_NUMBER',
+    '+254709094711',
+).strip()
+VAPI_SERVER_SECRET = os.getenv('VAPI_SERVER_SECRET', '').strip()
+WILDWASH_CALL_CONTEXT_TTL = int(os.getenv('WILDWASH_CALL_CONTEXT_TTL', '900'))
+if WILDWASH_CALL_CONTEXT_TTL <= 0:
+    raise ValueError('WILDWASH_CALL_CONTEXT_TTL must be a positive number of seconds.')

@@ -476,6 +476,66 @@ class Order(models.Model):
         ]
 
 
+class IncomingCallSession(models.Model):
+    LOOKUP_STATUS_CHOICES = [
+        ('pending', 'Pending verification'),
+        ('complete', 'Lookup complete'),
+        ('not_found', 'Customer not found'),
+        ('invalid', 'Invalid caller number'),
+        ('error', 'Lookup error'),
+    ]
+
+    sautikit_session_id = models.CharField(max_length=100, unique=True)
+    original_caller_number = models.CharField(max_length=40, blank=True)
+    caller_number_e164 = models.CharField(max_length=16, blank=True, db_index=True)
+    caller_number_local = models.CharField(max_length=16, blank=True)
+    called_number = models.CharField(max_length=40, blank=True)
+    client_dialed_number = models.CharField(max_length=40, blank=True)
+    direction = models.CharField(max_length=12, default='inbound')
+    call_state = models.CharField(max_length=40, blank=True)
+    call_status = models.CharField(max_length=20, default='ringing')
+    is_active = models.BooleanField(null=True, blank=True)
+    call_started_at = models.DateTimeField(null=True, blank=True)
+    customer = models.ForeignKey(
+        'users.User',
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='incoming_call_sessions',
+    )
+    customer_lookup_status = models.CharField(
+        max_length=16,
+        choices=LOOKUP_STATUS_CHOICES,
+        default='pending',
+    )
+    orders = models.ManyToManyField(
+        Order,
+        blank=True,
+        related_name='incoming_call_sessions',
+    )
+    vapi_call_id = models.CharField(max_length=100, null=True, blank=True, db_index=True)
+    correlation_id = models.UUIDField(null=True, blank=True, db_index=True)
+    provider_verified_at = models.DateTimeField(null=True, blank=True)
+    context_expires_at = models.DateTimeField(db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = [
+            models.Index(
+                fields=['customer_lookup_status', 'context_expires_at'],
+                name='orders_call_lookup_exp_idx',
+            ),
+            models.Index(
+                fields=['direction', 'call_status'],
+                name='orders_call_dir_status_idx',
+            ),
+        ]
+
+    def __str__(self):
+        return self.sautikit_session_id
+
+
 class OrderItem(models.Model):
     """Track individual service items and their quantities in an order"""
     order = models.ForeignKey(Order, related_name='order_items', on_delete=models.CASCADE)

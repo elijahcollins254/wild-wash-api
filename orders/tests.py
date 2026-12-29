@@ -106,6 +106,7 @@ class OrderPhoneNumberLookupTests(DjangoTestCase):
 			dropoff_address='Completed dropoff',
 		)
 		client = APIClient()
+		client.force_authenticate(user=customer)
 
 		for phone_number in ('0711234567', '254711234567', '+254 711 234 567'):
 			with self.subTest(phone_number=phone_number):
@@ -117,20 +118,35 @@ class OrderPhoneNumberLookupTests(DjangoTestCase):
 				self.assertEqual(response.status_code, 200)
 				self.assertEqual(response.data['code'], newer_order.code)
 
-	def test_requires_phone_number_but_not_authentication(self):
+	def test_requires_authentication_and_phone_number(self):
 		client = APIClient()
+		self.assertEqual(client.get('/orders/phone-number/').status_code, 401)
+
+		with patch('django.db.transaction.on_commit'):
+			customer = User.objects.create_user(
+				username=f'phone_lookup_{uuid4().hex}', password='testpass123'
+			)
+		client.force_authenticate(user=customer)
 		response = client.get('/orders/phone-number/')
 		self.assertEqual(response.status_code, 400)
 
 	def test_normalizes_country_code_with_national_trunk_prefix(self):
+		with patch('django.db.transaction.on_commit'):
+			customer = User.objects.create_user(
+				username=f'phone_lookup_{uuid4().hex}',
+				password='testpass123',
+				phone='+254711234567',
+			)
 		order = Order.objects.create(
 			code=f'WW-2540-{uuid4().hex[:12]}',
-			customer_phone='0711234567',
+			user=customer,
 			pickup_address='Pickup',
 			dropoff_address='Dropoff',
 		)
+		client = APIClient()
+		client.force_authenticate(user=customer)
 
-		response = APIClient().get(
+		response = client.get(
 			'/orders/phone-number/',
 			{'phone_number': '+254 071 123 4567'},
 		)
