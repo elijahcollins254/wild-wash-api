@@ -1,5 +1,5 @@
 from django.contrib import admin
-from .models import Order
+from .models import IncomingCallSession, Order
 
 @admin.action(description="Mark selected orders as Ready")
 def make_ready(modeladmin, request, queryset):
@@ -58,3 +58,100 @@ class OrderAdmin(admin.ModelAdmin):
         return "No services"
     services_display_readonly.short_description = "Services"
     services_display_readonly.allow_tags = True
+
+
+@admin.register(IncomingCallSession)
+class IncomingCallSessionAdmin(admin.ModelAdmin):
+    list_display = (
+        "created_at",
+        "original_caller_number",
+        "caller_number_e164",
+        "caller_number_local",
+        "called_number",
+        "call_status",
+        "customer_lookup_status",
+    )
+    list_filter = (
+        "direction",
+        "call_status",
+        "customer_lookup_status",
+        "is_active",
+        "created_at",
+    )
+    search_fields = (
+        "sautikit_session_id",
+        "original_caller_number",
+        "caller_number_e164",
+        "caller_number_local",
+        "called_number",
+        "client_dialed_number",
+        "vapi_call_id",
+        "customer__phone",
+        "orders__code",
+    )
+    ordering = ("-created_at",)
+    list_per_page = 50
+    list_select_related = ("customer",)
+    readonly_fields = (
+        "sautikit_session_id",
+        "original_caller_number",
+        "caller_number_e164",
+        "caller_number_local",
+        "called_number",
+        "client_dialed_number",
+        "direction",
+        "call_state",
+        "call_status",
+        "is_active",
+        "call_started_at",
+        "customer",
+        "customer_lookup_status",
+        "orders",
+        "vapi_call_id",
+        "correlation_id",
+        "provider_verified_at",
+        "context_expires_at",
+        "created_at",
+        "updated_at",
+    )
+    fieldsets = (
+        ("Call", {
+            "fields": (
+                "sautikit_session_id",
+                "direction",
+                "call_state",
+                "call_status",
+                "is_active",
+                "call_started_at",
+                "created_at",
+                "updated_at",
+            ),
+        }),
+        ("Phone numbers", {
+            "fields": (
+                "original_caller_number",
+                "caller_number_e164",
+                "caller_number_local",
+                "called_number",
+                "client_dialed_number",
+            ),
+        }),
+        ("Customer lookup", {
+            "fields": (
+                "customer_lookup_status",
+                "customer",
+                "orders",
+                "provider_verified_at",
+                "context_expires_at",
+            ),
+        }),
+        ("Vapi correlation", {
+            "fields": ("vapi_call_id", "correlation_id"),
+        }),
+    )
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
