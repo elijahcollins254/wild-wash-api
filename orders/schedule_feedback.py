@@ -50,12 +50,12 @@ def send_schedule_rating_invitation(entry):
         rating_url = f'{frontend_url}/schedule/rating/{token}'
         additional_message = render_schedule_message_template(entry.rating_template, entry)
         message = (
-            f'Thank you for choosing Wildwash for {entry.title}. '
+            f'Order ID: {entry.order_code}. Thank you for choosing Wildwash for {entry.title}. '
             f'{additional_message + " " if additional_message else ""}'
             f'Please rate our service and share a comment, opinion, or complaint: {rating_url}'
         )
         try:
-            result = send_schedule_sms(entry.phone, message)
+            result = send_schedule_sms(entry.phone, message, entry.order_code)
         except Exception as error:
             logger.exception('Unable to send rating invitation for schedule entry %s.', entry.pk)
             entry.rating_request_last_error = str(error)[:1000]

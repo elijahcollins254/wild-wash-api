@@ -131,6 +131,7 @@ class ScheduleEntryApiTests(APITestCase):
         self.assertIn('Estimated total: KES 125.50', sms_body)
         self.assertIn('Alex', sms_body)
         self.assertIn('https://www.google.com/maps/search/?api=1&query=-1.2676,36.8108', sms_body)
+        self.assertIn(f'Order ID: {entry.order_code}', sms_body)
         self.assertIn(
             f'https://wildwash.example/schedule/order/{entry.order_code}',
             sms_body,
@@ -236,6 +237,7 @@ class ScheduleEntryApiTests(APITestCase):
         send_sms.assert_called_once()
         self.assertEqual(send_sms.call_args.args[0], '+254712345678')
         message = send_sms.call_args.args[1]
+        self.assertRegex(message, r'Order ID: WW-SCH-[A-F0-9]{6}')
         self.assertIn('Your Laundry pickup is booked', message)
         self.assertIn('Acacia Apartments', message)
         self.assertIn('Westlands Road', message)
@@ -323,6 +325,7 @@ class ScheduleEntryApiTests(APITestCase):
         send_schedule_sms.assert_called_once()
         self.assertEqual(send_schedule_sms.call_args.args[0], entry.phone)
         sms_body = send_schedule_sms.call_args.args[1]
+        self.assertIn(f'Order ID: {entry.order_code}', sms_body)
         self.assertIn('rate our service', sms_body)
         self.assertIn('comment, opinion, or complaint', sms_body)
         self.assertIn('https://wildwash.example/schedule/rating/', sms_body)
@@ -467,6 +470,7 @@ class ScheduleEntryApiTests(APITestCase):
 
         self.assertEqual(response.status_code, 200)
         sent_message = send_schedule_sms.call_args.args[1]
+        self.assertIn(f'Order ID: {created.data["order_code"]}', sent_message)
         self.assertIn('Hi Alex, thanks for booking Laundry pickup on Thursday, 3 December 2026.', sent_message)
         self.assertIn('Please rate our service and share a comment, opinion, or complaint:', sent_message)
         self.assertIn('https://wildwash.example/schedule/rating/', sent_message)
@@ -495,6 +499,7 @@ class ScheduleEntryApiTests(APITestCase):
 
         self.assertEqual(response.status_code, 200)
         sent_message = send_schedule_sms.call_args.args[1]
+        self.assertIn(f'Order ID: {entry.order_code}', sent_message)
         self.assertIn('Hello Alex, our team is coming for Laundry pickup at 9:30 AM.', sent_message)
 
     def test_automatic_reminder_requires_a_phone_number(self):
@@ -650,7 +655,8 @@ class ScheduleEntryApiTests(APITestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(send_schedule_sms.call_args.args[0], '+254712345678')
         sent_message = send_schedule_sms.call_args.args[1]
-        self.assertTrue(sent_message.startswith('Reminder: You have Laundry pickup booked'))
+        self.assertIn(f'Order ID: {entry.order_code}', sent_message)
+        self.assertIn('Reminder: You have Laundry pickup booked', sent_message)
         self.assertIn('Tuesday, 1 December 2026 at 9:30 AM', sent_message)
         self.assertIn('Please enter your address', sent_message)
         self.assertIn('efficiently and on time', sent_message)
@@ -847,6 +853,7 @@ class ScheduleEntryApiTests(APITestCase):
         send_schedule_sms.assert_called_once()
         self.assertEqual(send_schedule_sms.call_args.args[0], '+254712345678')
         sent_message = send_schedule_sms.call_args.args[1]
+        self.assertIn(f'Order ID: {entry.order_code}', sent_message)
         self.assertIn('Reminder: You have Laundry pickup booked', sent_message)
         self.assertIn('Additional message: Our driver is on the way.', sent_message)
         self.assertIn('Please enter your address', sent_message)

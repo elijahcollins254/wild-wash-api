@@ -16,9 +16,11 @@ logger = logging.getLogger(__name__)
 SCHEDULE_TIME_ZONE = ZoneInfo('Africa/Nairobi')
 
 
-def send_schedule_sms(phone, message):
+def send_schedule_sms(phone, message, order_code):
     from services.sms_service import AfricasTalkingSMSService
 
+    if order_code not in message:
+        message = f'Order ID: {order_code}. {message}'
     return AfricasTalkingSMSService().send_sms(phone, message)
 
 
@@ -58,9 +60,12 @@ def send_schedule_sms_with_location_link(entry):
         'Please enter your address using this link so we can execute your order '
         f'efficiently and on time: {link}'
     )
-    sms_body = f'{" ".join(message_parts)} {address_request}'
+    sms_body = (
+        f'Order ID: {entry.order_code}. '
+        f'{" ".join(message_parts)} {address_request}'
+    )
     try:
-        result = send_schedule_sms(entry.phone, sms_body)
+        result = send_schedule_sms(entry.phone, sms_body, entry.order_code)
     except Exception:
         entry.location_request_token_hash = ''
         entry.location_request_expires_at = None

@@ -152,11 +152,12 @@ class PublicScheduleBookingView(APIView):
         booking_date = f'{entry.date:%A}, {entry.date.day} {entry.date:%B} {entry.date.year}'
         booking_time = entry.time.strftime('%I:%M %p').lstrip('0')
         message = (
-            f'WildWash: Your {entry.title} is booked for {booking_date} at {booking_time} EAT. '
+            f'WildWash order ID: {entry.order_code}. Your {entry.title} is booked for '
+            f'{booking_date} at {booking_time} EAT. '
             f'Building: {entry.building}. Street: {entry.street}.'
         )
         try:
-            sms_result = send_schedule_sms(entry.phone, message)
+            sms_result = send_schedule_sms(entry.phone, message, entry.order_code)
         except Exception:
             logger.exception('Unable to send booking confirmation for schedule entry %s.', entry.pk)
             sms_sent = False
@@ -257,7 +258,7 @@ def notify_newly_assigned_schedule_riders(entry, previous_rider_ids):
     ) or entry.title
     estimated_total = sum((service.price for service in services), Decimal('0.00'))
     message = (
-        f'WildWash order {entry.order_code}: {entry.title}. '
+        f'WildWash order ID: {entry.order_code}. {entry.title}. '
         f'Services: {services_text}. Estimated total: KES {estimated_total:.2f}. '
         f'Customer: {entry.customer or "Not provided"} ({entry.phone or "No customer phone"}). '
         f'Scheduled: {date_text} at {time_text}. '
@@ -276,7 +277,7 @@ def notify_newly_assigned_schedule_riders(entry, previous_rider_ids):
             sms_sent = False
             continue
         try:
-            result = send_schedule_sms(rider.phone, message)
+            result = send_schedule_sms(rider.phone, message, entry.order_code)
         except Exception:
             logger.exception(
                 'Unable to send schedule order assignment SMS to rider %s for order %s.',
