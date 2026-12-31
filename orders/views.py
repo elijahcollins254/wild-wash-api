@@ -339,6 +339,8 @@ def notify_newly_assigned_schedule_riders(entry, previous_rider_ids):
 
 
 class ScheduleEntryByCodeView(ScheduleEntryDetailView):
+    lookup_field = 'order_code'
+
     def get_queryset(self):
         return super().get_queryset().filter(order_code=self.kwargs['order_code'])
 

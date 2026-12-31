@@ -87,6 +87,22 @@ class ScheduleEntryApiTests(APITestCase):
         self.assertEqual(response.status_code, 204)
         self.assertFalse(ScheduleEntry.objects.filter(pk=entry_id).exists())
 
+    def test_admin_can_retrieve_entry_by_order_code(self):
+        entry = ScheduleEntry.objects.create(
+            title='Fumigation visit',
+            customer='Alex',
+            date=timezone.localdate() + timedelta(days=1),
+            time='10:00',
+            created_by=self.admin,
+        )
+        self.client.force_authenticate(user=self.admin)
+
+        response = self.client.get(f'{self.list_url}order/{entry.order_code}/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['order_code'], entry.order_code)
+        self.assertEqual(response.data['title'], 'Fumigation visit')
+
     @patch('orders.views.send_schedule_sms')
     def test_new_rider_assignment_sends_order_details_and_pin_link(self, send_sms):
         send_sms.return_value = {'status': 'success', 'message': 'sent'}
