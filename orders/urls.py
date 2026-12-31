@@ -2,6 +2,7 @@
 
 from django.urls import path
 from .views import (
+    AdminOrderStatsView,
     OrderListCreateView, 
     OrderUpdateView, 
     RiderOrderListView,
@@ -40,6 +41,7 @@ from .views import (
 )
 
 urlpatterns = [
+    path('admin-stats/', AdminOrderStatsView.as_view(), name='admin-order-stats'),
     path('', OrderListCreateView.as_view(), name='order-list'),
     path('events/', OrderEventsView.as_view(), name='order-events'),
     path('phone-number/', OrderPhoneNumberLookupView.as_view(), name='order-phone-number'),

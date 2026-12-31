@@ -10,7 +10,7 @@ from django.test import TestCase as DjangoTestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from .models import Order, OrderReview
+from .models import Order, OrderReview, ScheduleEntry
 from payments.models import Payment
 from services.models import Service
 from users.models import Location
@@ -72,6 +72,74 @@ class StaffOrderListTest(TestCase):
 		self.assertEqual(response.status_code, 200)
 		self.assertEqual(response.data['count'], 1)
 		self.assertEqual(response.data['results'][0]['id'], local_order.id)
+
+
+class AdminOrderStatsTests(DjangoTestCase):
+	def test_stats_cover_all_cart_and_scheduled_orders(self):
+		suffix = uuid4().hex
+		with patch('users.signals.transaction.on_commit'):
+			admin = User.objects.create_user(
+				username=f'stats_admin_{suffix}',
+				password='testpass123',
+				role='admin',
+				is_staff=True,
+			)
+			customer = User.objects.create_user(
+				username=f'stats_customer_{suffix}',
+				password='testpass123',
+			)
+			User.objects.create_user(
+				username=f'stats_rider_{suffix}',
+				password='testpass123',
+				role='rider',
+				is_active=True,
+			)
+		Order.objects.bulk_create([
+			Order(
+				code=f'WW-STATS-{suffix[:12]}-{index}',
+				user=customer,
+				pickup_address='Pickup',
+				dropoff_address='Dropoff',
+				status=order_status,
+				price=price,
+			)
+			for index, (order_status, price) in enumerate([
+				('requested', Decimal('100.00')),
+				('delivered', Decimal('200.00')),
+				('cancelled', Decimal('300.00')),
+			])
+		])
+		service = Service.objects.create(name=f'Stats service {suffix}', price='40.00')
+		completed_schedule = ScheduleEntry.objects.create(
+			title='Completed job',
+			date='2026-12-30',
+			time='10:00',
+			completed=True,
+			rider_amount_paid='75.00',
+		)
+		completed_schedule.services.add(service)
+		ScheduleEntry.objects.create(
+			title='Upcoming job',
+			date='2026-12-31',
+			time='11:00',
+		).services.add(service)
+
+		client = APIClient()
+		client.force_authenticate(user=customer)
+		self.assertEqual(client.get('/orders/admin-stats/').status_code, 403)
+
+		client.force_authenticate(user=admin)
+		response = client.get('/orders/admin-stats/')
+
+		self.assertEqual(response.status_code, 200)
+		self.assertEqual(response.data, {
+			'total_orders': 5,
+			'in_progress': 2,
+			'completed': 2,
+			'revenue': 715.0,
+			'active_riders': 1,
+			'total_users': User.objects.count(),
+		})
 
 
 class OrderPhoneNumberLookupTests(DjangoTestCase):

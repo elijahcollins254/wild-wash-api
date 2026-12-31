@@ -1,7 +1,7 @@
 # orders/views.py
 from django.db import models
 from django.db import transaction
-from django.db.models import Prefetch, Q
+from django.db.models import Prefetch, Q, Sum
 from django.contrib.auth import get_user_model
 from django.conf import settings
 from django.http import StreamingHttpResponse
@@ -74,6 +74,47 @@ class IsScheduleAdmin(permissions.BasePermission):
             and user.is_authenticated
             and (user.is_superuser or (user.is_staff and user.has_role('admin')))
         )
+
+
+class AdminOrderStatsView(APIView):
+    permission_classes = [IsScheduleAdmin]
+
+    def get(self, request):
+        order_stats = {
+            'total': Order.objects.count(),
+            'completed': Order.objects.filter(status='delivered').count(),
+            'in_progress': Order.objects.exclude(
+                status__in=['delivered', 'cancelled'],
+            ).count(),
+            'revenue': Order.objects.aggregate(revenue=Sum('price'))['revenue'],
+        }
+        scheduled_stats = {
+            'total': ScheduleEntry.objects.count(),
+            'completed': ScheduleEntry.objects.filter(completed=True).count(),
+            'in_progress': ScheduleEntry.objects.filter(completed=False).count(),
+        }
+        scheduled_revenue = Decimal('0.00')
+        for entry in ScheduleEntry.objects.prefetch_related('services').only('rider_amount_paid'):
+            if entry.rider_amount_paid is not None:
+                scheduled_revenue += entry.rider_amount_paid
+            else:
+                scheduled_revenue += sum(
+                    (service.price for service in entry.services.all()),
+                    Decimal('0.00'),
+                )
+        active_riders = User.objects.filter(is_active=True).filter(
+            Q(role='rider') | Q(role_grants__role='rider'),
+        ).distinct().count()
+
+        return Response({
+            'total_orders': order_stats['total'] + scheduled_stats['total'],
+            'in_progress': order_stats['in_progress'] + scheduled_stats['in_progress'],
+            'completed': order_stats['completed'] + scheduled_stats['completed'],
+            'revenue': float((order_stats['revenue'] or Decimal('0.00'))
+                             + scheduled_revenue),
+            'active_riders': active_riders,
+            'total_users': User.objects.count(),
+        })
 
 
 def is_schedule_admin(user):
