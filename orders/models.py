@@ -633,6 +633,12 @@ class ScheduleEntry(models.Model):
     date = models.DateField(db_index=True)
     time = models.TimeField()
     completed = models.BooleanField(default=False)
+    rider_amount_paid = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
     automatic_reminder_enabled = models.BooleanField(default=False)
     reminder_template = models.ForeignKey(
         'ScheduleMessageTemplate',

@@ -138,6 +138,7 @@ class ScheduleEntrySerializer(serializers.ModelSerializer):
             'date',
             'time',
             'completed',
+            'rider_amount_paid',
             'automatic_reminder_enabled',
             'reminder_template',
             'reminder_lead_minutes',
@@ -349,8 +350,13 @@ class StaffScheduleEntrySerializer(serializers.ModelSerializer):
             'date',
             'time',
             'completed',
+            'rider_amount_paid',
         ]
-        read_only_fields = fields
+        read_only_fields = [
+            field
+            for field in fields
+            if field not in ('completed', 'rider_amount_paid')
+        ]
 
     def get_service_details(self, obj):
         return [
