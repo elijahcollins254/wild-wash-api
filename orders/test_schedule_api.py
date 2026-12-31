@@ -58,7 +58,7 @@ class ScheduleEntryApiTests(APITestCase):
 
         self.assertEqual(response.status_code, 201)
         entry_id = response.data['id']
-        self.assertRegex(response.data['order_code'], r'^WW-LAU-[A-F0-9]{6}$')
+        self.assertRegex(response.data['order_code'], r'^WW-SCH-[A-F0-9]{6}$')
         self.assertEqual(response.data['phone'], '+254712345678')
         self.assertEqual(response.data['source'], 'tiktok')
         self.assertEqual(response.data['location'], 'Westlands, Nairobi')
@@ -119,7 +119,7 @@ class ScheduleEntryApiTests(APITestCase):
             )
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data['order_code'][:7], 'WW-LAU-')
+        self.assertEqual(response.data['order_code'][:7], 'WW-SCH-')
         self.assertEqual(response.data['services'], [service.pk])
         self.assertEqual(str(response.data['estimated_total']), '125.50')
         self.assertTrue(response.data['rider_sms_sent'])
