@@ -7,7 +7,16 @@ from django import forms
 from django.utils.html import format_html
 from django.utils import timezone
 
-from .models import CartAddEvent, DataDeletionRequest, KycSubmission, Location, PartnerApplication, User, UserRoleGrant
+from .models import (
+    CartAddEvent,
+    DataDeletionRequest,
+    EmployeeHandbookAcknowledgement,
+    KycSubmission,
+    Location,
+    PartnerApplication,
+    User,
+    UserRoleGrant,
+)
 from orders.models import Order
 from .partner_applications import approve_partner_application
 
@@ -351,6 +360,15 @@ class DataDeletionRequestAdmin(admin.ModelAdmin):
     search_fields = ('account_email', 'account_phone', 'details')
     readonly_fields = ('user', 'account_email', 'account_phone', 'request_type', 'details', 'created_at')
     fields = ('user', 'account_email', 'account_phone', 'request_type', 'details', 'status', 'review_notes', 'created_at', 'updated_at')
+
+
+@admin.register(EmployeeHandbookAcknowledgement)
+class EmployeeHandbookAcknowledgementAdmin(admin.ModelAdmin):
+    list_display = ("user", "signature_name", "handbook_version", "signed_at")
+    list_filter = ("handbook_version", "signed_at")
+    search_fields = ("user__username", "signature_name")
+    list_select_related = ("user",)
+    readonly_fields = ("user", "signature_name", "handbook_version", "signed_at")
 
 
 @admin.register(CartAddEvent)

@@ -7,6 +7,7 @@ from rest_framework.routers import DefaultRouter
 from .views import (
     UserViewSet, LoginView, LogoutAllDevicesView, ChangePasswordView,
     get_csrf, RegisterView, UserProfileView, ProfileSetupView,
+    EmployeeHandbookAcknowledgementView,
     CartAddEventsView,
     PublicUserCountView, PublicUserCountEventsView,
     LocationViewSet, StaffViewSet, StaffLoginView, AdminLoginView,
@@ -23,6 +24,11 @@ router.register(r'partner-applications', PartnerApplicationViewSet, basename='pa
 
 urlpatterns = [
     path('me/', UserProfileView.as_view(), name='user-profile'),
+    path(
+        'employee-handbook/acknowledgement/',
+        EmployeeHandbookAcknowledgementView.as_view(),
+        name='employee-handbook-acknowledgement',
+    ),
     path('profile/setup/', ProfileSetupView.as_view(), name='profile-setup'),
     path('count/', PublicUserCountView.as_view(), name='public-user-count'),
     path('count/events/', PublicUserCountEventsView.as_view(), name='public-user-count-events'),

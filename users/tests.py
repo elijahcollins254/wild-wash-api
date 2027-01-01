@@ -21,6 +21,7 @@ from orders.models import Order, OrderReview
 from .models import (
 	CartAddEvent,
 	DataDeletionRequest,
+	EmployeeHandbookAcknowledgement,
 	KycSubmission,
 	PartnerApplication,
 	ActivityLog,
@@ -33,6 +34,77 @@ from notifications.models import PushDevice
 
 
 User = get_user_model()
+
+
+class EmployeeHandbookAcknowledgementApiTests(APITestCase):
+	def setUp(self):
+		original_on_commit = transaction.on_commit
+		on_commit_patcher = patch(
+			"django.db.transaction.on_commit",
+			side_effect=lambda callback, using=None, robust=False: original_on_commit(
+				callback,
+				using=using,
+			),
+		)
+		on_commit_patcher.start()
+		self.addCleanup(on_commit_patcher.stop)
+		self.staff = User.objects.create_user(
+			username="handbook_staff",
+			password="StrongPass123",
+			role="washer",
+		)
+		self.url = reverse("employee-handbook-acknowledgement")
+		self.client.force_authenticate(user=self.staff)
+
+	def test_staff_can_sign_once_and_read_the_saved_acknowledgement(self):
+		response = cast(Any, self.client.post(
+			self.url,
+			{"signature_name": "  Alex Employee  "},
+			format="json",
+		))
+
+		self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+		self.assertEqual(response.data["signature_name"], "Alex Employee")
+		self.assertEqual(response.data["handbook_version"], EmployeeHandbookAcknowledgement.HANDBOOK_VERSION)
+		self.assertTrue(EmployeeHandbookAcknowledgement.objects.filter(user=self.staff).exists())
+
+		repeated_response = cast(Any, self.client.post(
+			self.url,
+			{"signature_name": "Changed Name"},
+			format="json",
+		))
+		self.assertEqual(repeated_response.status_code, status.HTTP_200_OK)
+		self.assertEqual(repeated_response.data["signature_name"], "Alex Employee")
+
+		read_response = cast(Any, self.client.get(self.url))
+		self.assertEqual(read_response.status_code, status.HTTP_200_OK)
+		self.assertTrue(read_response.data["acknowledged"])
+		self.assertEqual(read_response.data["signed_at"], response.data["signed_at"])
+
+	def test_non_staff_cannot_read_or_submit_an_acknowledgement(self):
+		customer = User.objects.create_user(username="handbook_customer", password="StrongPass123")
+		self.client.force_authenticate(user=customer)
+
+		self.assertEqual(self.client.get(self.url).status_code, status.HTTP_403_FORBIDDEN)
+		self.assertEqual(
+			self.client.post(self.url, {"signature_name": "Customer"}, format="json").status_code,
+			status.HTTP_403_FORBIDDEN,
+		)
+
+	def test_signature_name_must_not_be_blank(self):
+		response = cast(Any, self.client.post(
+			self.url,
+			{"signature_name": "  "},
+			format="json",
+		))
+
+		self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+		self.assertFalse(EmployeeHandbookAcknowledgement.objects.filter(user=self.staff).exists())
+
+	def test_endpoint_requires_authentication(self):
+		self.client.force_authenticate(user=None)
+
+		self.assertEqual(self.client.get(self.url).status_code, status.HTTP_401_UNAUTHORIZED)
 
 
 def id_image_upload(name="id.jpg", image_format="JPEG"):

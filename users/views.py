@@ -23,7 +23,13 @@ from .serializers import (
     LocationSerializer, StaffCreateSerializer, ActivityLogSerializer,
     PartnerApplicationSerializer
 )
-from .models import Location, ActivityLog, CartAddEvent, PartnerApplication
+from .models import (
+    Location,
+    ActivityLog,
+    CartAddEvent,
+    EmployeeHandbookAcknowledgement,
+    PartnerApplication,
+)
 from .serializers import CartAddEventsRequestSerializer, DataDeletionRequestSerializer
 from .permissions import LocationBasedPermission
 from .events import trusted_user_count_stream
@@ -136,6 +142,72 @@ class UserProfileView(APIView):
             user.save(update_fields=['profile_complete'])
         
         return Response(self.serializer_class(user).data)
+
+
+class EmployeeHandbookAcknowledgementView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    @staticmethod
+    def is_employee(user):
+        return (
+            user.is_staff
+            or user.is_superuser
+            or user.has_any_role(["admin", "staff", "washer", "folder", "fumigator", "rider"])
+        )
+
+    @staticmethod
+    def response_data(acknowledgement):
+        return {
+            "acknowledged": True,
+            "signature_name": acknowledgement.signature_name,
+            "handbook_version": acknowledgement.handbook_version,
+            "signed_at": acknowledgement.signed_at,
+        }
+
+    def get(self, request):
+        if not self.is_employee(request.user):
+            return Response(
+                {"detail": "This acknowledgement is available to staff only."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        acknowledgement = EmployeeHandbookAcknowledgement.objects.filter(
+            user=request.user,
+            handbook_version=EmployeeHandbookAcknowledgement.HANDBOOK_VERSION,
+        ).first()
+        if acknowledgement is None:
+            return Response({"acknowledged": False})
+        return Response(self.response_data(acknowledgement))
+
+    def post(self, request):
+        if not self.is_employee(request.user):
+            return Response(
+                {"detail": "This acknowledgement is available to staff only."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        signature_name = request.data.get("signature_name")
+        if not isinstance(signature_name, str):
+            return Response(
+                {"signature_name": ["Enter your full name to sign."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        signature_name = signature_name.strip()
+        if not signature_name or len(signature_name) > 150:
+            return Response(
+                {"signature_name": ["Enter a name between 1 and 150 characters."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        acknowledgement, created = EmployeeHandbookAcknowledgement.objects.get_or_create(
+            user=request.user,
+            handbook_version=EmployeeHandbookAcknowledgement.HANDBOOK_VERSION,
+            defaults={"signature_name": signature_name},
+        )
+        return Response(
+            self.response_data(acknowledgement),
+            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
+        )
 
 
 class ProfileSetupView(APIView):

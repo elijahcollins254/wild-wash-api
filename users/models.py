@@ -396,3 +396,28 @@ class DataDeletionRequest(models.Model):
 
     def __str__(self):
         return f"{self.request_type} #{self.pk} ({self.status})"
+
+
+class EmployeeHandbookAcknowledgement(models.Model):
+    HANDBOOK_VERSION = "2026-12-31"
+
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name="employee_handbook_acknowledgements",
+    )
+    signature_name = models.CharField(max_length=150)
+    handbook_version = models.CharField(max_length=32, default=HANDBOOK_VERSION)
+    signed_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "handbook_version"],
+                name="unique_employee_handbook_acknowledgement",
+            ),
+        ]
+        ordering = ["-signed_at"]
+
+    def __str__(self):
+        return f"{self.user.username} signed handbook {self.handbook_version}"
