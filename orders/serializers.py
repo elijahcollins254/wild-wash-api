@@ -11,6 +11,7 @@ from .models import (
     ScheduleEntry,
     ScheduleEntryRating,
     ScheduleMessageTemplate,
+    ScheduleSource,
     ScheduleTeam,
 )
 from services.models import Service
@@ -56,6 +57,32 @@ class ScheduleTeamSerializer(serializers.ModelSerializer):
         model = ScheduleTeam
         fields = ['id', 'name', 'members', 'member_details']
         read_only_fields = ['id', 'member_details']
+
+
+class ScheduleSourceSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ScheduleSource
+        fields = ['id', 'name', 'created_at']
+        read_only_fields = ['id', 'created_at']
+
+    def validate_name(self, value):
+        name = value.strip()
+        if not name:
+            raise serializers.ValidationError('Source name cannot be empty.')
+
+        built_in_names = {
+            text.casefold()
+            for value, label in ScheduleEntry.SOURCE_CHOICES
+            for text in (value, label)
+            if text
+        }
+        if name.casefold() in built_in_names:
+            raise serializers.ValidationError('This source is already available as a built-in option.')
+        if ScheduleSource.objects.filter(name__iexact=name).exclude(
+            pk=getattr(self.instance, 'pk', None),
+        ).exists():
+            raise serializers.ValidationError('A source with this name already exists.')
+        return name
 
 
 class ScheduleMessageTemplateSerializer(serializers.ModelSerializer):

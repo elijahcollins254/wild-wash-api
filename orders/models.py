@@ -619,7 +619,7 @@ class ScheduleEntry(models.Model):
     order_code = models.CharField(max_length=32, unique=True, blank=True, default='')
     title = models.CharField(max_length=100)
     customer = models.CharField(max_length=80, blank=True, default='')
-    source = models.CharField(max_length=20, choices=SOURCE_CHOICES, blank=True, default='')
+    source = models.CharField(max_length=100, blank=True, default='')
     phone = models.CharField(max_length=20, blank=True, default='')
     building = models.CharField(max_length=100, blank=True, default='')
     street = models.CharField(max_length=255, blank=True, default='')
@@ -720,6 +720,17 @@ class ScheduleTeam(models.Model):
     )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['name']
+
+    def __str__(self):
+        return self.name
+
+
+class ScheduleSource(models.Model):
+    name = models.CharField(max_length=100, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         ordering = ['name']

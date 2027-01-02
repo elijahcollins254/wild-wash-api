@@ -9,7 +9,7 @@ from django.utils import timezone
 from django.test import override_settings
 from rest_framework.test import APITestCase
 
-from .models import ScheduleEntry, ScheduleEntryRating, ScheduleMessageTemplate, ScheduleTeam
+from .models import ScheduleEntry, ScheduleEntryRating, ScheduleMessageTemplate, ScheduleSource, ScheduleTeam
 from .schedule_reminders import (
     issue_location_request_link,
     process_due_schedule_reminders,
@@ -86,6 +86,32 @@ class ScheduleEntryApiTests(APITestCase):
         response = self.client.delete(detail_url)
         self.assertEqual(response.status_code, 204)
         self.assertFalse(ScheduleEntry.objects.filter(pk=entry_id).exists())
+
+    def test_admin_can_create_and_reuse_custom_schedule_sources(self):
+        self.client.force_authenticate(user=self.admin)
+
+        source_response = self.client.post(
+            '/orders/scheduled/sources/',
+            {'name': 'Community Event'},
+            format='json',
+        )
+
+        self.assertEqual(source_response.status_code, 201)
+        self.assertEqual(source_response.data['name'], 'Community Event')
+        self.assertTrue(ScheduleSource.objects.filter(name='Community Event').exists())
+
+        order_response = self.client.post(self.list_url, {
+            'title': 'Laundry pickup',
+            'source': source_response.data['name'],
+            'date': (timezone.localdate() + timedelta(days=1)).isoformat(),
+            'time': '09:30',
+        }, format='json')
+        self.assertEqual(order_response.status_code, 201)
+        self.assertEqual(order_response.data['source'], 'Community Event')
+
+        source_list_response = self.client.get('/orders/scheduled/sources/')
+        self.assertEqual(source_list_response.status_code, 200)
+        self.assertEqual(source_list_response.data[0]['name'], 'Community Event')
 
     def test_admin_can_retrieve_entry_by_order_code(self):
         entry = ScheduleEntry.objects.create(

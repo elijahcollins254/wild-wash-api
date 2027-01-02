@@ -25,6 +25,7 @@ from .models import (
     ScheduleEntry,
     ScheduleEntryRating,
     ScheduleMessageTemplate,
+    ScheduleSource,
     ScheduleTeam,
 )
 from .serializers import (
@@ -40,6 +41,7 @@ from .serializers import (
     ScheduleEntryRatingSerializer,
     ScheduleLocationConfirmationSerializer,
     ScheduleMessageTemplateSerializer,
+    ScheduleSourceSerializer,
     ScheduleStaffOptionSerializer,
     ScheduleTeamSerializer,
     StaffScheduleEntrySerializer,
@@ -368,6 +370,13 @@ class ScheduleTeamDetailView(generics.RetrieveUpdateDestroyAPIView):
     queryset = ScheduleTeam.objects.prefetch_related('members').all()
     serializer_class = ScheduleTeamSerializer
     permission_classes = [IsScheduleAdmin]
+
+
+class ScheduleSourceListCreateView(generics.ListCreateAPIView):
+    queryset = ScheduleSource.objects.all()
+    serializer_class = ScheduleSourceSerializer
+    permission_classes = [IsScheduleAdmin]
+    pagination_class = None
 
 
 class ScheduleMessageTemplateListCreateView(generics.ListCreateAPIView):
