@@ -5,9 +5,46 @@ from pathlib import Path
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from rest_framework import serializers
-from .models import DataDeletionRequest, KycSubmission, Location, ActivityLog, PartnerApplication, format_phone_number
+from .models import (
+    DataDeletionRequest,
+    HandbookEntry,
+    KycSubmission,
+    Location,
+    ActivityLog,
+    PartnerApplication,
+    format_phone_number,
+)
 
 User = get_user_model()
+
+
+class HandbookEntrySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = HandbookEntry
+        fields = [
+            "id",
+            "category",
+            "title",
+            "summary",
+            "content",
+            "display_order",
+            "is_published",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+    def validate_category(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError("Enter a category.")
+        return value
+
+    def validate_title(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError("Enter a title.")
+        return value
 
 
 class CartAddEventSerializer(serializers.Serializer):

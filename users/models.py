@@ -399,15 +399,14 @@ class DataDeletionRequest(models.Model):
 
 
 class EmployeeHandbookAcknowledgement(models.Model):
-    HANDBOOK_VERSION = "2026-12-31"
-
     user = models.ForeignKey(
         User,
         on_delete=models.CASCADE,
         related_name="employee_handbook_acknowledgements",
     )
     signature_name = models.CharField(max_length=150)
-    handbook_version = models.CharField(max_length=32, default=HANDBOOK_VERSION)
+    handbook_version = models.CharField(max_length=32)
+    handbook_snapshot = models.JSONField(default=list)
     signed_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -421,3 +420,34 @@ class EmployeeHandbookAcknowledgement(models.Model):
 
     def __str__(self):
         return f"{self.user.username} signed handbook {self.handbook_version}"
+
+
+class HandbookEntry(models.Model):
+    category = models.CharField(max_length=100)
+    title = models.CharField(max_length=200)
+    summary = models.CharField(max_length=300, blank=True)
+    content = models.TextField()
+    display_order = models.PositiveIntegerField(default=0)
+    is_published = models.BooleanField(default=False)
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_handbook_entries",
+    )
+    updated_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="updated_handbook_entries",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["category", "display_order", "title", "id"]
+
+    def __str__(self):
+        return f"{self.category}: {self.title}"

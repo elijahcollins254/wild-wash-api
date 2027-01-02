@@ -22,6 +22,7 @@ from .models import (
 	CartAddEvent,
 	DataDeletionRequest,
 	EmployeeHandbookAcknowledgement,
+	HandbookEntry,
 	KycSubmission,
 	PartnerApplication,
 	ActivityLog,
@@ -52,25 +53,36 @@ class EmployeeHandbookAcknowledgementApiTests(APITestCase):
 			username="handbook_staff",
 			password="StrongPass123",
 			role="washer",
+			is_staff=True,
 		)
 		self.url = reverse("employee-handbook-acknowledgement")
 		self.client.force_authenticate(user=self.staff)
+		self.handbook_version = self.client.get(self.url).data["handbook_version"]
 
 	def test_staff_can_sign_once_and_read_the_saved_acknowledgement(self):
 		response = cast(Any, self.client.post(
 			self.url,
-			{"signature_name": "  Alex Employee  "},
+			{
+				"signature_name": "  Alex Employee  ",
+				"handbook_version": self.handbook_version,
+			},
 			format="json",
 		))
 
 		self.assertEqual(response.status_code, status.HTTP_201_CREATED)
 		self.assertEqual(response.data["signature_name"], "Alex Employee")
-		self.assertEqual(response.data["handbook_version"], EmployeeHandbookAcknowledgement.HANDBOOK_VERSION)
+		self.assertEqual(
+			response.data["handbook_version"],
+			EmployeeHandbookAcknowledgement.objects.get(user=self.staff).handbook_version,
+		)
 		self.assertTrue(EmployeeHandbookAcknowledgement.objects.filter(user=self.staff).exists())
 
 		repeated_response = cast(Any, self.client.post(
 			self.url,
-			{"signature_name": "Changed Name"},
+			{
+				"signature_name": "Changed Name",
+				"handbook_version": self.handbook_version,
+			},
 			format="json",
 		))
 		self.assertEqual(repeated_response.status_code, status.HTTP_200_OK)
@@ -80,6 +92,9 @@ class EmployeeHandbookAcknowledgementApiTests(APITestCase):
 		self.assertEqual(read_response.status_code, status.HTTP_200_OK)
 		self.assertTrue(read_response.data["acknowledged"])
 		self.assertEqual(read_response.data["signed_at"], response.data["signed_at"])
+		self.assertTrue(
+			EmployeeHandbookAcknowledgement.objects.get(user=self.staff).handbook_snapshot
+		)
 
 	def test_non_staff_cannot_read_or_submit_an_acknowledgement(self):
 		customer = User.objects.create_user(username="handbook_customer", password="StrongPass123")
@@ -94,17 +109,113 @@ class EmployeeHandbookAcknowledgementApiTests(APITestCase):
 	def test_signature_name_must_not_be_blank(self):
 		response = cast(Any, self.client.post(
 			self.url,
-			{"signature_name": "  "},
+			{
+				"signature_name": "  ",
+				"handbook_version": self.handbook_version,
+			},
 			format="json",
 		))
 
 		self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 		self.assertFalse(EmployeeHandbookAcknowledgement.objects.filter(user=self.staff).exists())
 
+	def test_stale_handbook_version_cannot_be_signed(self):
+		from .models import HandbookEntry
+
+		HandbookEntry.objects.create(
+			category="Safety",
+			title="New procedure",
+			content="This is a new published version.",
+			is_published=True,
+		)
+		response = cast(Any, self.client.post(
+			self.url,
+			{
+				"signature_name": "Alex Employee",
+				"handbook_version": self.handbook_version,
+			},
+			format="json",
+		))
+
+		self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+		self.assertFalse(EmployeeHandbookAcknowledgement.objects.filter(user=self.staff).exists())
+
 	def test_endpoint_requires_authentication(self):
 		self.client.force_authenticate(user=None)
 
 		self.assertEqual(self.client.get(self.url).status_code, status.HTTP_401_UNAUTHORIZED)
+
+	def test_staff_only_sees_published_handbook_entries(self):
+		HandbookEntry.objects.create(
+			category="Customer care",
+			title="Published procedure",
+			content="Follow the approved process.",
+			is_published=True,
+		)
+		HandbookEntry.objects.create(
+			category="Customer care",
+			title="Draft procedure",
+			content="This is still being reviewed.",
+			is_published=False,
+		)
+
+		response = cast(Any, self.client.get(reverse("handbook-entry-list")))
+
+		self.assertEqual(response.status_code, status.HTTP_200_OK)
+		self.assertEqual([entry["title"] for entry in response.data], ["Published procedure"])
+
+	def test_admin_can_create_a_draft_and_regular_staff_cannot_edit_handbook(self):
+		admin = User.objects.create_user(username="handbook_admin", password="StrongPass123", role="admin")
+		self.client.force_authenticate(user=admin)
+		url = reverse("handbook-entry-list")
+		response = cast(Any, self.client.post(
+			url,
+			{
+				"category": "Safety",
+				"title": "New procedure",
+				"summary": "",
+				"content": "Review this draft.",
+				"display_order": 1,
+				"is_published": False,
+			},
+			format="json",
+		))
+		self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+		self.assertFalse(response.data["is_published"])
+
+		self.client.force_authenticate(user=self.staff)
+		self.assertEqual(
+			self.client.post(url, {"category": "Safety", "title": "Forbidden", "content": "x"}, format="json").status_code,
+			status.HTTP_403_FORBIDDEN,
+		)
+
+	def test_published_changes_require_a_new_acknowledgement(self):
+		entry = HandbookEntry.objects.create(
+			category="Safety",
+			title="Published procedure",
+			content="First version.",
+			is_published=True,
+		)
+		first_signature = cast(Any, self.client.post(
+			self.url,
+			{
+				"signature_name": "Alex Employee",
+				"handbook_version": self.client.get(self.url).data["handbook_version"],
+			},
+			format="json",
+		))
+		self.assertEqual(first_signature.status_code, status.HTTP_201_CREATED)
+
+		entry.content = "Updated version."
+		entry.save()
+		status_response = cast(Any, self.client.get(self.url))
+
+		self.assertEqual(status_response.status_code, status.HTTP_200_OK)
+		self.assertFalse(status_response.data["acknowledged"])
+		self.assertNotEqual(
+			status_response.data["handbook_version"],
+			first_signature.data["handbook_version"],
+		)
 
 
 def id_image_upload(name="id.jpg", image_format="JPEG"):

@@ -1,4 +1,7 @@
 from channels.layers import get_channel_layer
+import hashlib
+import json
+
 from rest_framework import serializers, viewsets, permissions, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -28,9 +31,14 @@ from .models import (
     ActivityLog,
     CartAddEvent,
     EmployeeHandbookAcknowledgement,
+    HandbookEntry,
     PartnerApplication,
 )
-from .serializers import CartAddEventsRequestSerializer, DataDeletionRequestSerializer
+from .serializers import (
+    CartAddEventsRequestSerializer,
+    DataDeletionRequestSerializer,
+    HandbookEntrySerializer,
+)
 from .permissions import LocationBasedPermission
 from .events import trusted_user_count_stream
 from .partner_applications import approve_partner_application
@@ -40,6 +48,72 @@ from services.models import Service
 from http.client import HTTPException
 
 User = get_user_model()
+
+
+def current_handbook_snapshot():
+    entries = list(
+        HandbookEntry.objects.filter(is_published=True)
+        .order_by("category", "display_order", "title", "id")
+        .values("id", "category", "title", "summary", "content", "display_order")
+    )
+    content = json.dumps(entries, ensure_ascii=False, separators=(",", ":"))
+    version = hashlib.sha256(content.encode("utf-8")).hexdigest()[:32]
+    return version, entries
+
+
+def is_handbook_employee(user):
+    return (
+        user.is_authenticated
+        and (
+            user.is_staff
+            or user.is_superuser
+            or user.has_any_role(["admin", "staff", "washer", "folder", "fumigator", "rider"])
+        )
+    )
+
+
+def is_handbook_admin(user):
+    return (
+        user.is_authenticated
+        and (
+            user.is_superuser
+            or user.has_any_role(["admin"])
+        )
+    )
+
+
+class IsHandbookEmployee(permissions.BasePermission):
+    def has_permission(self, request, view):
+        return is_handbook_employee(request.user)
+
+
+class IsHandbookAdmin(permissions.BasePermission):
+    def has_permission(self, request, view):
+        return is_handbook_admin(request.user)
+
+
+class HandbookEntryViewSet(viewsets.ModelViewSet):
+    serializer_class = HandbookEntrySerializer
+    pagination_class = None
+
+    def get_queryset(self):
+        entries = HandbookEntry.objects.all()
+        if is_handbook_admin(self.request.user):
+            return entries
+        return entries.filter(is_published=True)
+
+    def get_permissions(self):
+        permission_classes = [permissions.IsAuthenticated, IsHandbookEmployee]
+        if self.action not in ["list", "retrieve"]:
+            permission_classes.append(IsHandbookAdmin)
+        return [permission() for permission in permission_classes]
+
+    def perform_create(self, serializer):
+        serializer.save(created_by=self.request.user, updated_by=self.request.user)
+
+    def perform_update(self, serializer):
+        serializer.save(updated_by=self.request.user)
+
 
 def log_activity(user, action, description='', request=None, admin_user=None, changes=None):
     """
@@ -148,14 +222,6 @@ class EmployeeHandbookAcknowledgementView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     @staticmethod
-    def is_employee(user):
-        return (
-            user.is_staff
-            or user.is_superuser
-            or user.has_any_role(["admin", "staff", "washer", "folder", "fumigator", "rider"])
-        )
-
-    @staticmethod
     def response_data(acknowledgement):
         return {
             "acknowledged": True,
@@ -165,22 +231,23 @@ class EmployeeHandbookAcknowledgementView(APIView):
         }
 
     def get(self, request):
-        if not self.is_employee(request.user):
+        if not is_handbook_employee(request.user):
             return Response(
                 {"detail": "This acknowledgement is available to staff only."},
                 status=status.HTTP_403_FORBIDDEN,
             )
 
+        version, _snapshot = current_handbook_snapshot()
         acknowledgement = EmployeeHandbookAcknowledgement.objects.filter(
             user=request.user,
-            handbook_version=EmployeeHandbookAcknowledgement.HANDBOOK_VERSION,
+            handbook_version=version,
         ).first()
         if acknowledgement is None:
-            return Response({"acknowledged": False})
+            return Response({"acknowledged": False, "handbook_version": version})
         return Response(self.response_data(acknowledgement))
 
     def post(self, request):
-        if not self.is_employee(request.user):
+        if not is_handbook_employee(request.user):
             return Response(
                 {"detail": "This acknowledgement is available to staff only."},
                 status=status.HTTP_403_FORBIDDEN,
@@ -199,10 +266,20 @@ class EmployeeHandbookAcknowledgementView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        version, snapshot = current_handbook_snapshot()
+        submitted_version = request.data.get("handbook_version")
+        if submitted_version != version:
+            return Response(
+                {"detail": "The published handbook changed. Review the current version before signing."},
+                status=status.HTTP_409_CONFLICT,
+            )
         acknowledgement, created = EmployeeHandbookAcknowledgement.objects.get_or_create(
             user=request.user,
-            handbook_version=EmployeeHandbookAcknowledgement.HANDBOOK_VERSION,
-            defaults={"signature_name": signature_name},
+            handbook_version=version,
+            defaults={
+                "signature_name": signature_name,
+                "handbook_snapshot": snapshot,
+            },
         )
         return Response(
             self.response_data(acknowledgement),
