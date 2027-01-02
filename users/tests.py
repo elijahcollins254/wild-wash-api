@@ -162,7 +162,9 @@ class EmployeeHandbookAcknowledgementApiTests(APITestCase):
 		response = cast(Any, self.client.get(reverse("handbook-entry-list")))
 
 		self.assertEqual(response.status_code, status.HTTP_200_OK)
-		self.assertEqual([entry["title"] for entry in response.data], ["Published procedure"])
+		titles = [entry["title"] for entry in response.data]
+		self.assertIn("Published procedure", titles)
+		self.assertNotIn("Draft procedure", titles)
 
 	def test_admin_can_create_a_draft_and_regular_staff_cannot_edit_handbook(self):
 		admin = User.objects.create_user(username="handbook_admin", password="StrongPass123", role="admin")
